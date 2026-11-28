@@ -197,6 +197,8 @@ def create_ui():
     reload_javascript()
 
     parameters_copypaste.reset()
+    main_entry.refresh_models()
+    main_entry.capture_callbacks()
 
     settings = ui_settings.UiSettings()
     settings.register_settings()
@@ -228,8 +230,8 @@ def create_ui():
                     elif category == "dimensions":
                         with FormRow():
                             with gr.Column(elem_id="txt2img_column_size", scale=4):
-                                width = gr.Slider(minimum=64, maximum=2048, step=_STEP, label="Width", value=1024, elem_id="txt2img_width")
-                                height = gr.Slider(minimum=64, maximum=2048, step=_STEP, label="Height", value=1024, elem_id="txt2img_height")
+                                width = gr.Slider(minimum=64, maximum=4096, step=_STEP, label="Width", value=1024, elem_id="txt2img_width")
+                                height = gr.Slider(minimum=64, maximum=4096, step=_STEP, label="Height", value=1024, elem_id="txt2img_height")
 
                             with gr.Column(elem_id="txt2img_dimensions_row", scale=1, elem_classes="dimensions-tools"):
                                 res_switch_btn = ToolButton(value=switch_values_symbol, elem_id="txt2img_res_switch_btn", tooltip="Switch width/height")
@@ -268,25 +270,22 @@ def create_ui():
 
                                 with FormRow(elem_id="txt2img_hires_fix_row3", variant="compact", visible=shared.opts.hires_fix_show_sampler):
 
-                                    def _refresh_models():
-                                        checkpoints_list = ["Use same checkpoint"]
-                                        modules_list = ["Use same choices"]
-                                        checkpoints, modules = main_entry.refresh_models()
-                                        return [checkpoints_list + checkpoints, modules_list + modules]
+                                    def _load_models():
+                                        checkpoints = shared.list_checkpoint_tiles(shared.opts.sd_checkpoint_dropdown_use_short)
+                                        modules = main_entry.module_list.keys() if shared.opts.sd_modules_dropdown_use_short else main_entry.module_map.values()
+                                        return [["Use same checkpoint"] + checkpoints, ["Use same choices"] + list(modules)]
 
-                                    checkpoints_list, modules_list = _refresh_models()
+                                    checkpoints_list, modules_list = _load_models()
 
                                     hr_checkpoint_name = gr.Dropdown(label="Hires Checkpoint", elem_id="hr_checkpoint", choices=checkpoints_list, value="Use same checkpoint", scale=2)
 
                                     hr_additional_modules = gr.Dropdown(label="Hires VAE / Text Encoder", elem_id="hr_vae_te", choices=modules_list, value=["Use same choices"], multiselect=True, scale=3)
 
-                                    hr_checkpoint_refresh = ToolButton(value=refresh_symbol)
+                                    def _refresh_models():
+                                        checkpoints_list, modules_list = _load_models()
+                                        return [gr.update(choices=checkpoints_list), gr.update(choices=modules_list)]
 
-                                    def refresh_model_and_modules():
-                                        checkpoints_list, modules_list = _refresh_models()
-                                        return gr.update(choices=checkpoints_list), gr.update(choices=modules_list)
-
-                                    hr_checkpoint_refresh.click(fn=refresh_model_and_modules, outputs=[hr_checkpoint_name, hr_additional_modules])
+                                    main_entry.on_refresh_checkpoint(_refresh_models, outputs=[hr_checkpoint_name, hr_additional_modules])
 
                                 with FormRow(elem_id="txt2img_hires_fix_row3b", variant="compact", visible=shared.opts.hires_fix_show_sampler) as hr_sampler_container:
                                     hr_sampler_name = gr.Dropdown(label="Hires sampling method", elem_id="hr_sampler", choices=["Use same sampler"] + sd_samplers.visible_sampler_names(), value="Use same sampler")
@@ -578,7 +577,7 @@ def create_ui():
                             )
 
                         with FormRow():
-                            resize_mode = gr.Radio(label="Resize Mode", elem_id="resize_mode", choices=["Just Resize", "Crop and Resize", "Resize and Fill", "Latent Upscale", "Preserve Aspect Ratio"], type="index", value=1)
+                            resize_mode = gr.Radio(label="Resize Mode", elem_id="resize_mode", choices=["Just Resize", "Crop and Resize", "Resize and Fill", "Latent Upscale", "Preserve Aspect Ratio"], type="index", value="Crop and Resize")
 
                     elif category == "dimensions":
                         with FormRow():
@@ -589,8 +588,8 @@ def create_ui():
                                     with gr.Tab(label="Resize to", id="to", elem_id="img2img_tab_resize_to") as tab_scale_to:
                                         with FormRow():
                                             with gr.Column(elem_id="img2img_column_size", scale=4):
-                                                width = gr.Slider(minimum=64, maximum=2048, step=_STEP, label="Width", value=1024, elem_id="img2img_width")
-                                                height = gr.Slider(minimum=64, maximum=2048, step=_STEP, label="Height", value=1024, elem_id="img2img_height")
+                                                width = gr.Slider(minimum=64, maximum=4096, step=_STEP, label="Width", value=1024, elem_id="img2img_width")
+                                                height = gr.Slider(minimum=64, maximum=4096, step=_STEP, label="Height", value=1024, elem_id="img2img_height")
                                             with gr.Column(elem_id="img2img_dimensions_row", scale=1, elem_classes="dimensions-tools"):
                                                 res_switch_btn = ToolButton(value=switch_values_symbol, elem_id="img2img_res_switch_btn", tooltip="Switch width/height")
                                                 detect_image_size_btn = ToolButton(value=detect_image_size_symbol, elem_id="img2img_detect_image_size_btn", tooltip="Auto detect size from img2img")

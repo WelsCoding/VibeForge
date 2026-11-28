@@ -49,7 +49,7 @@ class UserMetadataEditor:
         with gr.Row():
             with gr.Column(scale=2):
                 self.edit_name = gr.HTML(elem_classes="extra-network-name")
-                self.edit_description = gr.Textbox(label="Description", lines=2, max_lines=4)
+                self.edit_description = gr.Textbox(label="Description", lines=1.05, max_lines=4)
                 self.html_filedata = gr.HTML()
 
                 self.create_extra_default_items_in_left_column()
@@ -151,7 +151,7 @@ class UserMetadataEditor:
     def create_editor(self):
         self.create_default_editor_elems()
 
-        self.edit_notes = gr.TextArea(label="Notes", lines=4)
+        self.edit_notes = gr.TextArea(label="Notes", lines=1.05)
 
         self.create_default_buttons()
 

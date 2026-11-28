@@ -1,4 +1,3 @@
-import math
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -10,10 +9,12 @@ from huggingface_guess import model_list
 from backend import memory_management
 from backend.args import dynamic_args
 from backend.diffusion_engine.base import ForgeDiffusionEngine, ForgeObjects
+from backend.misc.image_resize import resize_reference
 from backend.patcher.clip import CLIP
 from backend.patcher.unet import UnetPatcher
 from backend.patcher.vae import VAE
 from backend.text_processing.krea2_engine import Qwen3VL4BEngine
+from backend.text_processing.prompt_conditioning import HAS_ATTENTION_BIAS, PROMPT_WEIGHT_ENGINE, TOKEN_WEIGHTS, has_attention_bias
 from modules.shared import opts
 
 
@@ -57,7 +58,7 @@ class Krea2(ForgeDiffusionEngine):
             else:
                 dynamic_args.ref_latents.clear()
 
-        return self.text_processing_engine_qwen(prompt, apply_prompt_weights=not getattr(prompt, "is_negative_prompt", False))
+        return self._conditioning(prompt)
 
     @torch.inference_mode()
     def get_learned_conditioning_with_image(self, prompt: list[str], images: list[torch.Tensor]):
@@ -68,26 +69,30 @@ class Krea2(ForgeDiffusionEngine):
             ref_latents.append(r.squeeze(2))
 
         dynamic_args.ref_latents = ref_latents.copy()
-        return self.text_processing_engine_qwen(prompt, images=images_vl, apply_prompt_weights=not getattr(prompt, "is_negative_prompt", False))
+        return self._conditioning(prompt, images=images_vl)
+
+    @torch.inference_mode()
+    def _conditioning(self, prompt: "SdConditioning", images: list[torch.Tensor] | None = None):
+        # Krea 2 prompt weights are explicitly Krea-only and only apply to the
+        # positive prompt; Turbo does not use CFG negatives anyway.
+        apply_prompt_weights = not getattr(prompt, "is_negative_prompt", False)
+        cond = self.text_processing_engine_qwen(prompt, images=images, apply_prompt_weights=apply_prompt_weights)
+
+        if not isinstance(cond, dict):
+            return cond
+
+        rows: list[torch.Tensor] = cond.pop(TOKEN_WEIGHTS)
+        cond[HAS_ATTENTION_BIAS] = any(has_attention_bias(row) for row in rows)
+        cond[PROMPT_WEIGHT_ENGINE] = "krea2"
+        return cond
 
     @torch.inference_mode()
     def encode_vision(self, image: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         samples = image.movedim(-1, 1)  # b, c, h, w
 
-        total = int(768 * 768)
-        scale_by = math.sqrt(total / (samples.shape[3] * samples.shape[2]))
-        width = round(samples.shape[3] * scale_by)
-        height = round(samples.shape[2] * scale_by)
+        _vision = resize_reference(samples, 1, 768).movedim(1, -1)[:, :, :, :3]
 
-        s = torch.nn.functional.interpolate(samples, size=(height, width), mode="area")
-        _vision = s.movedim(1, -1)[:, :, :, :3]
-
-        width = samples.shape[3]
-        height = samples.shape[2]
-
-        width = round(width / 16.0) * 16
-        height = round(height / 16.0) * 16
-        s = torch.nn.functional.interpolate(samples, size=(height, width), mode="area")
+        s = resize_reference(samples)
         sample = self.forge_objects.vae.encode(s.movedim(1, -1)[:, :, :, :3])
         _latent = self.forge_objects.vae.first_stage_model.process_in(sample)
 
@@ -101,10 +106,7 @@ class Krea2(ForgeDiffusionEngine):
     @torch.inference_mode()
     def encode_first_stage(self, x: torch.Tensor):
         if opts.krea2_do_reference:
-            start_image = x[0].movedim(0, -1).mul(0.5).add(0.5).unsqueeze(0)
-            if dynamic_args.is_referencing:
-                self.ref_latents.append(start_image.cpu())
-            else:
-                self.ini_latent = start_image.cpu()
+            self.store_reference(x[:1].movedim(1, -1).mul(0.5).add(0.5).cpu())
 
-        return super().encode_first_stage(x)
+        if not dynamic_args.is_referencing:
+            return super().encode_first_stage(x)

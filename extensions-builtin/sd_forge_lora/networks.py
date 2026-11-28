@@ -13,6 +13,7 @@ if TYPE_CHECKING:
 
 from backend.args import dynamic_args
 from backend.logging import setup_logger
+from backend.nn.anima import BLOCK_MAPPINGS
 from backend.patcher.lora import load_lora, model_lora_keys_clip, model_lora_keys_unet
 from backend.state_dict import state_dict_prefix_replace
 from backend.utils import load_torch_file
@@ -20,9 +21,6 @@ from modules import errors, scripts, sd_models, shared
 
 logger = logging.getLogger("lora")
 setup_logger(logger)
-
-
-load_lora_state_dict = functools.partial(load_torch_file, safe_load=True)
 
 
 def process_anima(lora: dict[str, torch.Tensor], blocks: int) -> bool:
@@ -57,19 +55,7 @@ def process_anima(lora: dict[str, torch.Tensor], blocks: int) -> bool:
 
     temp = lora.copy()
 
-    MAPPING_2_TO_29 = [0, 1, 1, 2, 3, 3, 4, 5, 5, 6, 7, 7, 8, 9, 9, 10, 11, 11, 12, 13, 14, 14, 15, 16, 16, 17, 18, 18, 19, 20, 20, 21, 22, 22, 23, 24, 24, 25, 26, 27]
-
-    MAPPING_2_TO_38 = [0, 1, 1, 1, 2, 3, 3, 3, 4, 5, 5, 5, 6, 7, 7, 7, 8, 9, 9, 9, 10, 11, 11, 11, 12, 13, 14, 14, 14, 15, 16, 16, 16, 17, 18, 18, 18, 19, 20, 20, 20, 21, 22, 22, 22, 23, 24, 24, 24, 25, 26, 27]
-
-    MAPPING_29_TO_38 = [0, 1, 2, 2, 3, 4, 5, 5, 6, 7, 8, 8, 9, 10, 11, 11, 12, 13, 14, 14, 15, 16, 17, 17, 18, 19, 20, 20, 21, 22, 23, 23, 24, 25, 26, 26, 27, 28, 29, 29, 30, 31, 32, 32, 33, 34, 35, 35, 36, 37, 38, 39]
-
-    if lora_blocks == 28 and blocks == 40:
-        mapping = MAPPING_2_TO_29
-    elif lora_blocks == 28 and blocks == 52:
-        mapping = MAPPING_2_TO_38
-    elif lora_blocks == 40 and blocks == 52:
-        mapping = MAPPING_29_TO_38
-    else:
+    if (mapping := BLOCK_MAPPINGS.get((lora_blocks, blocks))) is None:
         logger.error(f"Failed to recognize LoRA ({lora_blocks}) to Model ({blocks}) Mapping")
         return False
 
@@ -143,10 +129,19 @@ def load_network(name: str, network_on_disk: network.NetworkOnDisk):
     return net
 
 
-def load_networks(names: list[str], te_multipliers: list[float] = None, unet_multipliers: list[float] = None):
+def load_networks(names: list[str], te_multipliers: list[float] = None, unet_multipliers: list[float] = None) -> dict[str, str]:
+    failed: dict[str, str] = {}
+
+    if failed_networks:
+        keep = [i for i, name in enumerate(names) if name not in failed_networks]
+        if len(keep) != len(names):
+            names = [names[i] for i in keep]
+            te_multipliers = [te_multipliers[i] for i in keep]
+            unet_multipliers = [unet_multipliers[i] for i in keep]
+
     current_sd = sd_models.model_data.get_sd_model()
     if current_sd is None:
-        return
+        return failed
 
     loaded_networks.clear()
 
@@ -167,25 +162,30 @@ def load_networks(names: list[str], te_multipliers: list[float] = None, unet_mul
 
     for network_on_disk, name in zip(networks_on_disk, names):
         try:
+            assert network_on_disk is not None, "LoRA does not exist"
             net = load_network(name, network_on_disk)
             net.mentioned_name = name
             network_on_disk.read_hash()
             loaded_networks.append(net)
-        except Exception:
+        except Exception as e:
             logger.error(f'Failed to load LoRA: "{name}"')
+            failed[name] = failed_networks[name] = str(e)
             continue
 
     online_mode = dynamic_args.online_lora or False
 
     compiled_lora_targets = []
-    for n, u, t in zip(networks_on_disk, unet_multipliers, te_multipliers):
-        if n is None:
+    compiled_names = []
+
+    for n, u, t, f in zip(networks_on_disk, unet_multipliers, te_multipliers, names):
+        if n is None or f in failed:
             continue
         compiled_lora_targets.append([n.filename, u, t, online_mode])
+        compiled_names.append(f)
 
     compiled_lora_targets_hash = str(compiled_lora_targets)
     if current_sd.current_lora_hash == compiled_lora_targets_hash:
-        return
+        return failed
 
     current_sd.current_lora_hash = compiled_lora_targets_hash
     current_sd.forge_objects.unet = current_sd.forge_objects_original.unet
@@ -194,22 +194,30 @@ def load_networks(names: list[str], te_multipliers: list[float] = None, unet_mul
     if dynamic_args.nunchaku:
         current_sd.forge_objects.unet.model.diffusion_model.loras.clear()
 
-    for filename, strength_model, strength_clip, online_mode in compiled_lora_targets:
-        lora_sd = load_lora_state_dict(filename)
+    for (filename, strength_model, strength_clip, online_mode), name in zip(compiled_lora_targets, compiled_names):
+        try:
+            lora_sd = load_torch_file(filename)
+        except Exception as e:
+            logger.error(f'Failed to read LoRA: "{filename}"')
+            failed[name] = failed_networks[name] = str(e)
+            loaded_networks[:] = [item for item in loaded_networks if item.network_on_disk.filename != filename]
+            continue
         if any(key.startswith("lora_unet__") for key in lora_sd):
             lora_sd = state_dict_prefix_replace(lora_sd, {"lora_unet__": "lora_unet_"})
         current_sd.forge_objects.unet, current_sd.forge_objects.clip = load_lora_for_models(current_sd.forge_objects.unet, current_sd.forge_objects.clip, lora_sd, strength_model, strength_clip, filename=filename, online_mode=online_mode)
 
     current_sd.forge_objects_after_applying_lora = current_sd.forge_objects.shallow_copy()
 
+    return failed
+
 
 def process_network_files(names: Optional[list[str]] = None):
-    candidates = []
+    candidates: set[str] = set()
 
     for _dir in [shared.cmd_opts.lora_dir, *shared.cmd_opts.lora_dirs]:
-        candidates.extend(shared.walk_files(_dir, allowed_extensions=[".pt", ".ckpt", ".safetensors"]))
+        candidates.update(shared.walk_files(_dir, allowed_extensions=[".pt", ".ckpt", ".safetensors"]))
 
-    for filename in candidates:
+    for filename in sorted(candidates, key=shared.natural_sort_key):
         if os.path.isdir(filename):
             continue
         name = os.path.splitext(os.path.basename(filename))[0]
@@ -236,6 +244,7 @@ def update_available_networks_by_names(names: list[str]):
 
 
 def list_available_networks():
+    failed_networks.clear()
     available_networks.clear()
     available_network_aliases.clear()
     available_network_hash_lookup.clear()
@@ -282,6 +291,7 @@ def infotext_pasted(infotext, params: dict):
 
 extra_network_lora = None
 
+failed_networks: dict[str, str] = {}
 available_networks: dict[str, "network.NetworkOnDisk"] = {}
 available_network_aliases: dict[str, "network.NetworkOnDisk"] = {}
 available_network_hash_lookup: dict[bytes, "network.NetworkOnDisk"] = {}
