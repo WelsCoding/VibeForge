@@ -282,10 +282,16 @@ class DictWithShape(dict):
         return self
 
     def advanced_indexing(self, item):
+        from backend.text_processing.prompt_conditioning import PROMPT_WEIGHT_KEYS
+
         result = {}
         for k in self.keys():
             if isinstance(self[k], torch.Tensor):
                 result[k] = self[k][item]
+            elif k in PROMPT_WEIGHT_KEYS:
+                # Prompt-weight metadata is scalar (a bias flag or an engine name);
+                # dropping it here would silently disable the bias path in attention.
+                result[k] = self[k]
         return DictWithShape(result)
 
 
@@ -325,9 +331,11 @@ def stack_conditioning(tensors):
 
     if isinstance(tensors[0], dict):
         stacked = DictWithShape({k: stack_conds([x[k] for x in tensors]) for k in tensors[0] if hasattr(tensors[0][k], "shape")})
+        from backend.sampling.condition import stack_prompt_weight_metadata
+
         for key in PROMPT_WEIGHT_KEYS:
             if key in tensors[0]:
-                stacked[key] = [x[key] if key in x else None for x in tensors]
+                stacked[key] = stack_prompt_weight_metadata(key, [x.get(key) for x in tensors])
         return stacked
 
     return stack_conds(tensors)

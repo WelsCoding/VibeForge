@@ -91,9 +91,11 @@ class MOSSImage(ForgeDiffusionEngine):
         if not isinstance(cond, dict):
             return cond
 
-        rows: list[torch.Tensor] = cond.pop(TOKEN_WEIGHTS)
-        cond[HAS_ATTENTION_BIAS] = any(has_attention_bias(row) for row in rows)
-        cond[PROMPT_WEIGHT_ENGINE] = "moss"
+        # ``modules.prompt_parser.get_learned_conditioning`` consumes the result
+        # per prompt schedule step, so every value here must be a *list* with one
+        # entry per item in the batch, not a single scalar/tensor. The engine
+        # already emits them item-wise; reducing them to scalars breaks the
+        # batch split with "'bool' object is not subscriptable".
         return cond
 
     @torch.inference_mode()

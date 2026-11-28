@@ -560,3 +560,111 @@ def test_encoder_weighting_restores_on_error():
 
 
 # endregion
+
+
+# region conditioning pipeline (regression: "TypeError: 'bool' object is not subscriptable")
+
+
+def _weighted_item(sequence_length, biased, engine="krea2"):
+    from backend.text_processing.prompt_conditioning import HAS_ATTENTION_BIAS, PROMPT_WEIGHT_ENGINE, TOKEN_WEIGHTS, neutral_weights
+
+    rows = neutral_weights(sequence_length)
+    if biased:
+        rows[2, 1] = 2.0
+    return {
+        "crossattn": torch.zeros(sequence_length, 12, 2560),
+        TOKEN_WEIGHTS: rows,
+        HAS_ATTENTION_BIAS: torch.tensor([biased], dtype=torch.bool),
+        PROMPT_WEIGHT_ENGINE: engine,
+    }
+
+
+def test_conditioning_metadata_is_indexable_per_batch_item():
+    """``prompt_parser.get_learned_conditioning`` subscripts every value.
+
+    It runs ``{k: v[i] for k, v in conds.items()}`` once per prompt-schedule step,
+    so an engine must never hand back a bare scalar or a single tensor there --
+    that is what made any weighted Krea prompt fail with
+    ``TypeError: 'bool' object is not subscriptable``.
+    """
+    from backend.text_processing.prompt_conditioning import HAS_ATTENTION_BIAS, PROMPT_WEIGHT_ENGINE, TOKEN_WEIGHTS
+
+    # the engines return one entry per prompt-schedule step for the metadata keys
+    cond = {
+        "crossattn": [torch.zeros(7, 12, 2560)],
+        TOKEN_WEIGHTS: [_weighted_item(7, True)[TOKEN_WEIGHTS]],
+        HAS_ATTENTION_BIAS: [torch.tensor([True])],
+        PROMPT_WEIGHT_ENGINE: ["krea2"],
+    }
+
+    for i in range(len(cond["crossattn"])):
+        picked = {k: v[i] for k, v in cond.items()}
+
+    assert picked[HAS_ATTENTION_BIAS].ndim == 1
+    assert picked[TOKEN_WEIGHTS].shape == (7, 2)
+    assert picked[PROMPT_WEIGHT_ENGINE] == "krea2"
+
+
+def test_weight_metadata_survives_stacking_and_compiling():
+    from backend.text_processing.prompt_conditioning import HAS_ATTENTION_BIAS, PROMPT_WEIGHT_ENGINE, TOKEN_WEIGHTS
+    from backend.sampling.condition import compile_conditions
+    from modules.prompt_parser import stack_conditioning
+
+    stacked = stack_conditioning([_weighted_item(7, True), _weighted_item(7, False)])
+
+    # the flag is one scalar (bias is enabled for the whole batch), rows stay batched
+    assert bool(stacked[HAS_ATTENTION_BIAS]) is True
+    assert stacked[PROMPT_WEIGHT_ENGINE] == "krea2"
+    assert stacked[TOKEN_WEIGHTS].shape == (2, 7, 2)
+
+    compiled = compile_conditions([stacked])[0]
+    for key, value in compiled["model_conds"].items():
+        value.process_cond(batch_size=1, device=torch.device("cpu"), area=None)
+
+
+def test_token_weights_reach_attention_as_batch_sequence_two():
+    """The attention layers index ``(batch, seq, 2)``; the sampler must not add axes."""
+    from backend.text_processing.prompt_conditioning import TOKEN_WEIGHTS
+    from backend.sampling.condition import compile_conditions
+    from modules.prompt_parser import stack_conditioning
+
+    for batch in ([_weighted_item(7, True)], [_weighted_item(7, True), _weighted_item(7, False)]):
+        compiled = compile_conditions([stack_conditioning(batch)])[0]
+        weights = compiled["model_conds"][TOKEN_WEIGHTS].process_cond(batch_size=1, device=torch.device("cpu"), area=None).cond
+
+        assert weights.ndim == 3, weights.shape
+        assert weights.shape[0] == 1 and weights.shape[1] == 7 and weights.shape[2] == 2
+
+
+def test_advanced_indexing_keeps_prompt_weight_metadata():
+    """``DictWithShape.advanced_indexing`` used to copy tensor keys only."""
+    from backend.text_processing.prompt_conditioning import HAS_ATTENTION_BIAS, PROMPT_WEIGHT_ENGINE, TOKEN_WEIGHTS
+    from modules.prompt_parser import stack_conditioning
+
+    indexed = stack_conditioning([_weighted_item(7, True)]).advanced_indexing([0])
+
+    assert HAS_ATTENTION_BIAS in indexed
+    assert PROMPT_WEIGHT_ENGINE in indexed
+    assert indexed[TOKEN_WEIGHTS].shape == (1, 7, 2)
+
+
+def test_unweighted_prompts_are_untouched_by_the_pipeline():
+    """No weight markup -> the engine returns plain tensors, as before."""
+    from backend.sampling.condition import compile_conditions
+    from modules.prompt_parser import stack_conditioning
+
+    plain = [torch.zeros(7, 12, 2560), torch.zeros(7, 12, 2560)]
+    stacked = stack_conditioning(plain)
+
+    assert isinstance(stacked, torch.Tensor)
+    assert stacked.shape == (2, 7, 12, 2560)
+    compile_conditions([stacked])
+
+
+def test_attention_bias_flag_concats_as_bool_or_tensor():
+    """``cond_cat`` merges the flag when cond/uncond share a batch index."""
+    from backend.sampling.condition import ConditionHasAttentionBias
+
+    assert ConditionHasAttentionBias(True).concat([ConditionHasAttentionBias(False)]) is True
+    assert ConditionHasAttentionBias(torch.tensor([False])).concat([ConditionHasAttentionBias(torch.tensor([True]))]) is True
+    assert ConditionHasAttentionBias(False).concat([ConditionHasAttentionBias(False)]) is False
