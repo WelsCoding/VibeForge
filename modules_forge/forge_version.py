@@ -1,2 +1,2 @@
 version = "vibe"
-release = "0.2"
+release = "0.3"
