@@ -137,3 +137,49 @@ def test_moss_image_is_still_registered():
 
     assert model_list.MOSSImage in model_list.models
     assert MOSSImage in possible_models
+
+
+def test_tokenizer_payload_is_not_vendored_twice():
+    """The huge ``vocab.json`` / ``merges.txt`` pairs are shipped compressed.
+
+    ``backend/huggingface/*.tokenizer.json.xz`` is decompressed at startup into
+    ``<repo>/tokenizer/tokenizer.json`` (which ``.gitignore`` already excludes),
+    so vendoring the plain BPE tables next to it only duplicates ~800k lines of
+    Git history. MOSS-Image and Qwen-Image-2.1 rely purely on the compressed
+    source; keep it that way.
+    """
+    import os
+
+    from backend.huggingface import Token, sha256
+
+    repos = [
+        ("backend/huggingface/OpenMOSS-Team/MOSS-Image-SFT/tokenizer", Token.moss_compress, sha256.moss),
+        ("backend/huggingface/Qwen/Qwen-Image-2.1/tokenizer", Token.qwen21_compress, sha256.qwen21),
+    ]
+
+    for directory, compressed, digest in repos:
+        assert os.path.isfile(compressed), compressed
+        assert digest, f"no sha256 guard for {compressed}"
+
+        for name in ("vocab.json", "merges.txt"):
+            assert not os.path.exists(os.path.join(directory, name)), f"{directory}/{name} is redundant"
+
+        # only small *config* files may be tracked here; ``tokenizer.json`` is the
+        # decompressed build artifact (gitignored) and may exist locally
+        for name in os.listdir(directory):
+            if name == "tokenizer.json":
+                continue
+            size = os.path.getsize(os.path.join(directory, name))
+            assert size < 100_000, f"{directory}/{name} looks like vendored BPE data ({size} bytes)"
+
+
+def test_tokenizer_payloads_are_excluded_from_git():
+    """Decompressed tokenizers must never be committed."""
+    import subprocess
+
+    for path in (
+        "backend/huggingface/OpenMOSS-Team/MOSS-Image-SFT/tokenizer/tokenizer.json",
+        "backend/huggingface/Qwen/Qwen-Image-2.1/tokenizer/tokenizer.json",
+    ):
+        result = subprocess.run(["git", "check-ignore", "-q", path], capture_output=True)
+        assert result.returncode == 0, f"{path} is not ignored by .gitignore"
