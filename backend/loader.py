@@ -53,6 +53,38 @@ setup_logger(logger)
 HF = os.path.join(os.path.dirname(__file__), "huggingface")
 
 
+def _resolve_tokenizer_class(module, cls_name: str, tokenizer_dir: str):
+    """Pick the tokenizer implementation that the bundled files can actually build.
+
+    ``model_index.json`` names the *slow* class (``Qwen2Tokenizer``), which needs
+    ``vocab.json`` + ``merges.txt``. Those BPE tables are not vendored for every
+    pipeline -- they are shipped compressed and decompressed into
+    ``tokenizer.json`` instead (see ``backend.huggingface``), mirroring how
+    ERNIE-Image ships its tokenizer. When the slow class' files are missing but
+    a ``tokenizer.json`` is present, resolve the matching ``*Fast`` class, which
+    reads that file alone and produces the same ids.
+    """
+    cls = getattr(module, cls_name, None)
+    if cls is None:
+        return cls
+
+    # ``is_fast`` is an *instance* property, so on the class it is a property
+    # object (always truthy) -- never branch on it directly.
+    if isinstance(getattr(cls, "is_fast", None), bool) and cls.is_fast:
+        return cls
+
+    required = getattr(cls, "vocab_files_names", None) or {}
+    if not required or all(os.path.isfile(os.path.join(tokenizer_dir, name)) for name in required.values()):
+        return cls
+
+    fast_name = f"{cls_name}Fast"
+    fast = getattr(module, fast_name, None)
+    if fast is not None and os.path.isfile(os.path.join(tokenizer_dir, "tokenizer.json")):
+        return fast
+
+    return cls
+
+
 def load_huggingface_component(guess, component_name, lib_name, cls_name, repo_path, state_dict):
     config_path = os.path.join(repo_path, component_name)
 
@@ -64,7 +96,8 @@ def load_huggingface_component(guess, component_name, lib_name, cls_name, repo_p
             cls = getattr(importlib.import_module(lib_name), cls_name)
             return cls.from_pretrained(os.path.join(repo_path, component_name))
         if component_name.startswith("tokenizer"):
-            cls = getattr(importlib.import_module(lib_name), cls_name)
+            module = importlib.import_module(lib_name)
+            cls = _resolve_tokenizer_class(module, cls_name, os.path.join(repo_path, component_name))
             comp = cls.from_pretrained(os.path.join(repo_path, component_name))
             comp._eventual_warn_about_too_long_sequence = lambda *args, **kwargs: None
             return comp
