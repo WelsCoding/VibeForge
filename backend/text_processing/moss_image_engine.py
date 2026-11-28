@@ -4,6 +4,7 @@
 import codecs
 import contextlib
 import functools
+import math
 import numbers
 
 import torch
@@ -24,6 +25,9 @@ from ._comfy import EMBEDDINGS, INF, SDClipModel, SDTokenizer
 
 #: Text token id of the ``<|image_pad|>`` placeholder in the Qwen3.5 tokenizer.
 MOSS_IMAGE_PAD = 248056
+
+#: Pad token, also used as the fallback id so no invalid id ever reaches the tokenizer.
+MOSS_PAD = 248044
 
 #: Character placeholders are single characters, so spans do not move on unescaping.
 _HOLE = "\x00"
@@ -107,7 +111,7 @@ class Qwen359BEngine:
 
         weights = None
         if terms:
-            weights = self._token_weights(text, chunk, terms)
+            weights = self._token_weights(text, chunk, terms, images)
 
         if weights is None:
             return self.text_encoder.encode_token_weights(chunk)[0], None
@@ -117,34 +121,132 @@ class Qwen359BEngine:
 
         return cond, weights
 
-    def _token_weights(self, text: str, chunk, terms: list) -> torch.Tensor | None:
-        """Map the weighted character spans of ``text`` onto conditioning rows."""
-        sequence_length = len(chunk[0])
-        token_ids = [int(item[0]) if isinstance(item[0], numbers.Integral) else -1 for item in chunk[0]]
+    def _token_weights(self, text: str, chunk, terms: list, images: list[torch.Tensor]) -> torch.Tensor | None:
+        """Map the weighted character spans of ``text`` onto encoder rows.
+
+        The table has to cover the *whole* sequence the text encoder is fed, with
+        one row per token: ``encode_token_weights`` does not trim the template
+        tokens, and an image placeholder is *replaced* by the reference image's
+        embeddings. Rows outside a weighted phrase stay neutral, so the template
+        tokens are simply left alone.
+        """
+        # a reference image is swapped in for its ``<|image_pad|>`` placeholder, so
+        # the embedded column stands for that token id; never emit an invalid id,
+        # ``convert_ids_to_tokens`` rejects anything outside the vocabulary
+        token_ids = [self._token_id(item) for item in chunk[0]]
+        shifts = self._image_row_shifts(chunk[0], images)
+        sequence_length = self._encoder_sequence_length(chunk[0], images, shifts)
 
         offsets, (start, end) = self._token_offsets(token_ids)
+        # reference images prepend ``Picture N: <vision block>`` to the prompt, and
+        # the weighted spans are relative to the prompt alone
+        prefix = self._image_prefix_length(len(images))
         if end <= start:
             return None
 
         rows: list[dict[int, float]] = []
         for phrase_start, phrase_end, weight in terms:
-            positions = map_span_to_tokens(offsets, token_ids, (phrase_start, phrase_end), (start, end))
+            span = (phrase_start + prefix, phrase_end + prefix)
+            positions = map_span_to_tokens(offsets, token_ids, span, (start, end))
             if not positions:
                 continue
-            rows.append({position: weight for position in positions})
+
+            row: dict[int, float] = {}
+            for position in positions:
+                shifted = position + sum(shifts[:position])
+                if 0 <= shifted < sequence_length:
+                    row[shifted] = weight
+            if row:
+                rows.append(row)
 
         if not rows:
             return None
 
-        # ``encode_token_weights`` drops the template tokens before ``start``.
-        shifted = [{position - start: weight for position, weight in row.items()} for row in rows]
-        weights = build_token_weights(shifted, sequence_length - start, engine="moss")
+        weights = build_token_weights(rows, sequence_length, engine="moss")
         if (weights[:, 0] == 1.0).all() and (weights[:, 1] == 0.0).all():
             return None
         return weights
 
+    @staticmethod
+    def _token_id(item) -> int:
+        """Token id of one tokenizer entry, with the embedded image as its placeholder."""
+        token = item[0] if isinstance(item, (tuple, list)) else item
+        if isinstance(token, numbers.Integral):
+            return int(token)
+        return MOSS_IMAGE_PAD if isinstance(token, dict) else MOSS_PAD
+
+    def _image_prefix_length(self, count: int) -> int:
+        """Character length of the ``Picture N: <vision block>`` prefix."""
+        if count <= 0:
+            return 0
+        return len("".join(f"Picture {index + 1}: {self.vision_block}" for index in range(count)))
+
+    def _encoder_sequence_length(self, chunk_row, images: list[torch.Tensor], shifts: list[int] | None = None) -> int:
+        """Length the text encoder will run on for one tokenizer row."""
+        return len(chunk_row) + sum(self._image_row_shifts(chunk_row, images) if shifts is None else shifts)
+
+    def _image_row_shifts(self, chunk_row, images: list[torch.Tensor]) -> list[int]:
+        """Row delta per entry of the tokenizer output.
+
+        An image placeholder is not kept as a token: ``process_tokens`` removes it
+        and splices the image embeddings in its place, so a placeholder row shifts
+        the following rows by ``rows - 1`` and disappears itself (``-1``). The row
+        count comes from the embedded tensor itself, so it stays correct whatever
+        ``preprocess_embed`` returns.
+        """
+        shifts = [0] * len(chunk_row)
+        placeholder = 0
+        for index, item in enumerate(chunk_row):
+            token = item[0] if isinstance(item, (tuple, list)) else item
+            if isinstance(token, numbers.Integral) and int(token) == MOSS_IMAGE_PAD:
+                # the placeholder is still a plain token: the embed sits in the next entry
+                following = chunk_row[index + 1] if index + 1 < len(chunk_row) else None
+                embedded = following[0] if isinstance(following, (tuple, list)) else following
+            elif isinstance(token, dict):
+                # the tokenizer already swapped the placeholder for the image
+                embedded = token
+            else:
+                continue
+
+            data = embedded.get("data") if isinstance(embedded, dict) else None
+            if isinstance(data, torch.Tensor):
+                shifts[index] = self._image_embedding_count(data) - 1
+            elif placeholder < len(images):
+                shifts[index] = self._image_embedding_count(images[placeholder]) - 1
+            placeholder += 1
+
+        return shifts
+
+    @staticmethod
+    def _image_embedding_count(image: torch.Tensor) -> int:
+        """Number of embedding rows a reference image contributes.
+
+        Mirrors ``process_qwen2vl_images`` (32-pixel grid) followed by the merger,
+        which folds every ``merge_size`` x ``merge_size`` patch group into one row.
+        """
+        if len(image.shape) != 4:
+            # already a flattened patch tensor: one row per patch
+            return max(1, int(image.shape[0]))
+
+        _, height, width, _ = image.shape
+        patch_size, merge_size = 16, 2
+        factor = patch_size * merge_size
+
+        height_bar = round(height / factor) * factor
+        width_bar = round(width / factor) * factor
+        if height_bar * width_bar > 12845056:
+            beta = math.sqrt((height * width) / 12845056)
+            height_bar = max(factor, math.floor(height / beta / factor) * factor)
+            width_bar = max(factor, math.floor(width / beta / factor) * factor)
+        elif height_bar * width_bar < 3136:
+            beta = math.sqrt(3136 / (height * width))
+            height_bar = math.ceil(height * beta / factor) * factor
+            width_bar = math.ceil(width * beta / factor) * factor
+
+        return max(1, (height_bar // patch_size) * (width_bar // patch_size) // (merge_size**2))
+
     def _token_offsets(self, token_ids: list[int]) -> tuple[list, tuple[int, int]]:
-        """Return prompt-local character ranges for every token of ``token_ids``."""
+        """Return content-local character ranges for every token of ``token_ids``."""
         empty_ids = self._tokenize_ids(self.llama_template.format(""))
         start = _common_prefix(token_ids, empty_ids)
         end = max(start, len(token_ids) - _common_prefix(token_ids[::-1], empty_ids[::-1]))

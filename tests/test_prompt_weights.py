@@ -25,6 +25,8 @@ from backend.args import args as _backend_args
 # The backend decides CPU/GPU at import time; tests are hermetic and never touch a GPU.
 _backend_args.cpu = True
 
+from backend.text_processing.moss_image_engine import Qwen359BEngine  # noqa: E402  (needs the CPU flag)
+
 
 @pytest.fixture(autouse=True)
 def _webui_defaults(monkeypatch):
@@ -557,6 +559,144 @@ def test_encoder_weighting_restores_on_error():
 
     # the patched functions must be restored even though the block raised
     assert module.in_proj_b.forward == original_forward
+
+
+# region MOSS token table length (regression: "size of tensor a (16) must match the size of tensor b (13)")
+
+
+class _FakeTextEncoder(torch.nn.Module):
+    """Minimal stand-in that reports the sequence length it was fed."""
+
+    def __init__(self, width=4):
+        super().__init__()
+        self.width = width
+        self.length = None
+        self.special_tokens = {"pad": 248044}
+        # ``process_tokens`` reads the embedding table through the transformer
+        self.transformer = types.SimpleNamespace(get_input_embeddings=self.get_input_embeddings, preprocess_embed=self.preprocess_embed)
+
+    def get_input_embeddings(self):
+        width = self.width
+        return lambda ids: torch.zeros(1, ids.shape[1], width)
+
+    def encode_token_weights(self, chunk):
+        from backend.text_processing._comfy import ClipTokenWeightEncoder
+
+        return ClipTokenWeightEncoder.encode_token_weights(self, chunk)
+
+    def preprocess_embed(self, embed, device):
+        """MOSS feeds 384px references, and its merger turns them into 144 rows."""
+        return torch.zeros(1, 144, self.width), None
+
+    def forward(self, tokens):
+        """Report the fed length; the real model runs on the same tensor."""
+        from backend.text_processing._comfy import SDClipModel
+
+        embeds, _, _, _ = SDClipModel.process_tokens(self, tokens, torch.device("cpu"))
+        self.length = embeds.shape[1]
+        return torch.zeros(len(tokens), embeds.shape[1], self.width), None
+
+
+class _FakeEngine(Qwen359BEngine):
+    """The real engine with a tiny encoder, so the fed sequence length is visible."""
+
+    def __init__(self, tokenizer):
+        import transformers
+
+        from backend.text_processing._comfy import SDTokenizer
+
+        self.tokenizer = SDTokenizer(
+            transformers.Qwen2TokenizerFast.from_pretrained(tokenizer),
+            pad_with_end=False,
+            has_start_token=False,
+            has_end_token=False,
+            pad_to_max_length=False,
+            max_length=1e30,
+            min_length=1,
+            pad_token=248044,
+        )
+        self.llama_template = "<|im_start|>user\n{}<|im_end|>\n<|im_start|>assistant\n<think>\n"
+        self.vision_block = "<|vision_start|><|image_pad|><|vision_end|>"
+        self.text_encoder = _FakeTextEncoder()
+
+
+def _moss_engine():
+    from backend.huggingface import process
+
+    process()  # materialises the gitignored tokenizer.json
+    return _FakeEngine("backend/huggingface/OpenMOSS-Team/MOSS-Image-SFT/tokenizer")
+
+
+def _flatten_chunk(chunk):
+    """What ``SDClipModel.forward`` hands to ``process_tokens``: the pair columns."""
+
+    class _Column:
+        def __init__(self, values):
+            self.values = values
+
+        def __getitem__(self, index):
+            return self.values[index]
+
+        def __iter__(self):
+            return iter(self.values)
+
+    return [[_Column(item) for item in row] for row in chunk]
+
+
+@pytest.mark.parametrize("images", [0, 1, 2])
+def test_moss_weight_table_matches_the_sequence_the_encoder_receives(images):
+    """The weight table has one row per row the text encoder is fed.
+
+    ``encode_token_weights`` runs on the whole chat template and every reference
+    image *replaces* its placeholder with many embeddings, so a table trimmed to
+    the prompt tokens raised ``RuntimeError`` inside ``_scaled_output``.
+    """
+    from backend.text_processing.prompt_weight import parse_prompt_weights
+
+    engine = _moss_engine()
+    refs = [torch.zeros(1, 384, 384, 3) for _ in range(images)]
+    text = "An image of a (blue:2) sky."
+
+    stripped, terms = parse_prompt_weights(text)
+    chunk = engine._tokenize_with_weights(stripped, refs)
+    weights = engine._token_weights(stripped, chunk, terms, refs)
+
+    assert weights is not None
+    assert weights.shape == (engine._encoder_sequence_length(chunk[0], refs), 2)
+
+    # cross-check against the length the encoder pipeline actually feeds the model:
+    # every reference image replaces one placeholder with 144 embedding rows
+    engine.text_encoder.encode_token_weights(_flatten_chunk(chunk))
+    assert engine.text_encoder.length == len(chunk[0]) - images + 144 * images
+    assert weights.shape[0] == engine.text_encoder.length
+
+    # the weight landed on the phrase token, not on the template or the image rows
+    weighted = [index for index in range(weights.shape[0]) if weights[index, 1] != 0.0]
+    assert len(weighted) == 1
+    assert weights[weighted[0], 1] == pytest.approx(2.0)
+
+
+def test_moss_weight_table_is_skipped_for_neutral_markup():
+    """``(x:1.0)`` must behave exactly like plain text, i.e. no table at all."""
+    from backend.text_processing.prompt_weight import parse_prompt_weights
+
+    engine = _moss_engine()
+    stripped, terms = parse_prompt_weights("a (blue:1.0) sky")
+    chunk = engine._tokenize_with_weights(stripped, [])
+
+    assert engine._token_weights(stripped, chunk, terms, []) is None
+
+
+def test_moss_image_row_count_matches_the_vision_pipeline():
+    """The predicted embedding rows must equal what ``process_qwen2vl_images`` feeds."""
+    engine = _moss_engine()
+
+    for height, width in [(384, 384), (512, 768), (64, 64)]:
+        image = torch.zeros(1, height, width, 3)
+        # 32-px grid, 16-px patches, then the 2x2 merger folds four rows into one
+        assert engine._image_embedding_count(image) == (round(height / 32) * round(width / 32))
+
+    assert engine._image_embedding_count(torch.zeros(1, 384, 384, 3)) == 144
 
 
 # endregion
