@@ -2,31 +2,24 @@
 
 import math
 import numbers
-import re
 
 import torch
 
 from backend import memory_management
 from backend.args import dynamic_args
-from backend.krea2 import KREA2_HAS_ATTENTION_BIAS, KREA2_TOKEN_WEIGHTS
 from backend.text_processing import emphasis
+from backend.text_processing.prompt_conditioning import HAS_ATTENTION_BIAS, PROMPT_WEIGHT_ENGINE, TOKEN_WEIGHTS, build_token_weights, has_attention_bias, neutral_weights
+from backend.text_processing.prompt_weight import parse_prompt_weights, phrase_spans
 
-from ._comfy import EMBEDDINGS, INF, TOKEN_WEIGHTS, SDClipModel, SDTokenizer
+from ._comfy import EMBEDDINGS, INF, SDClipModel, SDTokenizer
 
-
-# Matches the default global strength of Krea2PromptWeight in kijai/ComfyUI-KJNodes.
-KREA2_PROMPT_WEIGHT_STRENGTH = 1.0
-
-_KREA2_WEIGHT_PATTERN = re.compile(r"\(([^():]+):\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*\)")
 _QWEN_IM_START, _QWEN_USER, _QWEN_NL, _QWEN_IM_END = 151644, 872, 198, 151645
 _QWEN_IMAGE_PAD = 151655
 
 
 def parse_krea2_prompt_weights(text: str) -> tuple[str, list[tuple[str, float]]]:
     """Return prompt text without Krea weight markup and its weighted phrases."""
-    terms = [(match.group(1).strip(), float(match.group(2))) for match in _KREA2_WEIGHT_PATTERN.finditer(text)]
-    clean_text = _KREA2_WEIGHT_PATTERN.sub(lambda match: match.group(1), text)
-    return clean_text, terms
+    return phrase_spans(text)
 
 
 def _user_content_span(token_ids: list[int]) -> tuple[int | None, int | None]:
@@ -103,7 +96,8 @@ class Qwen3VL4BEngine:
         parsed_texts = []
         for line in texts:
             if apply_prompt_weights:
-                clean_text, terms = parse_krea2_prompt_weights(line)
+                clean_text, spans = parse_prompt_weights(line)
+                terms = [(clean_text[start:end], weight) for start, end, weight in spans]
             else:
                 clean_text, terms = line, []
             parsed_texts.append((clean_text, terms))
@@ -112,7 +106,6 @@ class Qwen3VL4BEngine:
 
         zs: list[torch.Tensor] = []
         token_weight_rows: list[torch.Tensor] = []
-        attention_bias_rows: list[torch.Tensor] = []
         cache: dict[str, torch.Tensor] = {}
 
         for clean_text, terms in parsed_texts:
@@ -135,17 +128,20 @@ class Qwen3VL4BEngine:
             zs.append(cond)
 
             if has_weight_markup:
-                weights, has_attention_bias = self._get_token_weights(clean_text, terms, cond.shape[0], images)
-                token_weight_rows.append(weights)
-                attention_bias_rows.append(torch.tensor([has_attention_bias], dtype=torch.bool))
+                token_weight_rows.append(self._get_token_weights(clean_text, terms, cond.shape[0], images))
+            else:
+                token_weight_rows.append(None)
 
         if not has_weight_markup:
             return zs
 
+        lengths = [cond.shape[0] for cond in zs]
+        rows = [row if row is not None else neutral_weights(length) for row, length in zip(token_weight_rows, lengths)]
         return {
             "crossattn": zs,
-            KREA2_TOKEN_WEIGHTS: token_weight_rows,
-            KREA2_HAS_ATTENTION_BIAS: attention_bias_rows,
+            TOKEN_WEIGHTS: rows,
+            HAS_ATTENTION_BIAS: [torch.tensor([has_attention_bias(row)], dtype=torch.bool) for row in rows],
+            PROMPT_WEIGHT_ENGINE: ["krea2"] * len(rows),
         }
 
     def _tokenize_ids(self, text: str) -> list[int]:
@@ -156,34 +152,35 @@ class Qwen3VL4BEngine:
             token_ids = token_ids[0]
         return [int(token_id) for token_id in token_ids]
 
-    def _get_token_weights(self, text: str, terms: list[tuple[str, float]], sequence_length: int, images: list[torch.Tensor]) -> tuple[torch.Tensor, bool]:
-        weights = torch.ones((sequence_length, 2), dtype=torch.float32)
-        weights[:, 1] = 0.0
+    def _get_token_weights(self, text: str, terms: list[tuple[str, float]], sequence_length: int, images: list[torch.Tensor]) -> torch.Tensor:
+        """Locate the weighted phrases inside the tokenized prompt.
 
+        The phrases are matched as token subsequences, so BPE merges with the
+        surrounding text do not shift the weights onto neighbouring words.
+        """
         full_text = self.llama_template.format(self.vision_block * len(images) + text.strip())
         token_ids = self._tokenize_ids(full_text)
         user_start, user_end = _user_content_span(token_ids)
         if user_start is None:
-            return weights, False
+            return neutral_weights(sequence_length)
 
+        # Reference images collapse many image-patch tokens into a single embedding
+        # row; shift the matching text positions back accordingly.
         image_positions = [index for index in range(user_start, user_end) if token_ids[index] == _QWEN_IMAGE_PAD]
         image_lengths = [_qwen3vl_image_token_count(image) for image in images[: len(image_positions)]]
         image_offsets = dict(zip(image_positions, image_lengths))
 
-        has_attention_bias = False
+        rows: list[dict[int, float]] = []
         for phrase, weight in terms:
             if weight == 1.0:
                 continue
 
-            matches = []
-            phrase_tokens = []
+            matches, phrase_tokens = [], []
             for variant in (" " + phrase, phrase):
-                variant_text = self.llama_template.format(variant)
-                variant_ids = self._tokenize_ids(variant_text)
+                variant_ids = self._tokenize_ids(self.llama_template.format(variant))
                 phrase_start, phrase_end = _user_content_span(variant_ids)
                 if phrase_start is None:
                     continue
-
                 phrase_tokens = variant_ids[phrase_start:phrase_end]
                 matches = _find_subsequence(token_ids, phrase_tokens, user_start, user_end)
                 if matches:
@@ -193,26 +190,17 @@ class Qwen3VL4BEngine:
                 memory_management.logger.warning(f"[Krea2] Prompt-weight phrase was not found in the tokenized prompt: {phrase!r}")
                 continue
 
-            if weight > 1.0:
-                value_factor = 1.0
-                key_bias = KREA2_PROMPT_WEIGHT_STRENGTH * (weight - 1.0) * 2.0
-            else:
-                value_factor = 1.0 + KREA2_PROMPT_WEIGHT_STRENGTH * (weight - 1.0)
-                key_bias = 0.0
-
+            row: dict[int, float] = {}
             for match_start in matches:
                 for token_position in range(match_start, match_start + len(phrase_tokens)):
                     condition_position = token_position - user_start
                     condition_position += sum(image_length - 1 for image_position, image_length in image_offsets.items() if image_position < token_position)
-                    if not 0 <= condition_position < sequence_length:
-                        continue
+                    if 0 <= condition_position < sequence_length:
+                        row[condition_position] = weight
+            if row:
+                rows.append(row)
 
-                    weights[condition_position, 0] *= value_factor
-                    if key_bias != 0.0:
-                        weights[condition_position, 1] = key_bias
-                        has_attention_bias = True
-
-        return weights, has_attention_bias
+        return build_token_weights(rows, sequence_length, engine="krea2")
 
     def _tokenize_with_weights(self, text: str, images: list[torch.Tensor]) -> TOKEN_WEIGHTS:
         llama_text = self.llama_template.format(self.vision_block * len(images) + text.strip())

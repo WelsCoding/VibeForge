@@ -810,7 +810,7 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
         _vae_override = p.override_settings.pop("sd_vae", None)
 
         # apply any options overrides
-        set_config(p.override_settings, is_api=True, run_callbacks=False, save_config=False)
+        set_config(p.override_settings, is_api=True, run_callbacks=False, save_config=False, disable_log=hasattr(p, "is_xyz_pass"))
 
         # load/reload model and manage prompt cache as needed
         if getattr(p, "txt2img_upscale", False):
@@ -821,18 +821,12 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
             if _vae_override is not None:
                 global _overridden_modules
                 _overridden_modules = shared.opts.forge_additional_modules.copy()
-                override: str = _vae_override
-                all_vae: list[str] = sd_vae.vae_dict.keys()
-                for i in range(len(_overridden_modules)):
-                    if os.path.basename(_overridden_modules[i]) in all_vae:
-                        if _overridden_modules[i] != override:
-                            _overridden_modules.pop(i)
-                        else:
-                            override = None
+                for module in shared.opts.forge_additional_modules:
+                    if module in sd_vae.vae_dict.values():
+                        _overridden_modules.remove(module)
                         break
-
-                if sd_vae.reload_vae_weights(override):
-                    _overridden_modules.append(override)
+                if sd_vae.reload_vae_weights(_vae_override):
+                    _overridden_modules.append(_vae_override)
 
         # backwards compatibility, fix sampler and scheduler if invalid
         sd_samplers.fix_p_invalid_sampler_and_scheduler(p)
@@ -843,7 +837,7 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
     finally:
         # restore original options
         if p.override_settings_restore_afterwards:
-            set_config(stored_opts, save_config=False)
+            set_config(stored_opts, save_config=False, disable_log=hasattr(p, "is_xyz_pass"))
         if _vae_override is not None:
             sd_vae.restore_vae_weights()
             _overridden_modules = None
@@ -1339,7 +1333,7 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
 
     def sample(self, conditioning, unconditional_conditioning, seeds, subseeds, subseed_strength, prompts):
         self.sampler = sd_samplers.create_sampler(self.sampler_name, self.sd_model)
-        self.sd_model.set_shift(shift=self.distilled_cfg_scale)
+        self.sd_model.set_shift(shift=self.distilled_cfg_scale, width=self.width, height=self.height)
 
         if self.firstpass_image is not None and self.enable_hr:
             # here we don't need to generate image, we just take self.firstpass_image and prepare it for hires fix
@@ -1428,7 +1422,7 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
             return samples
 
         devices.torch_gc()
-        self.sd_model.set_shift(shift=self.hr_distilled_cfg)
+        self.sd_model.set_shift(shift=self.hr_distilled_cfg, width=self.hr_upscale_to_x, height=self.hr_upscale_to_y)
 
         if self.sd_model.use_distilled_cfg_scale:
             self.extra_generation_params["Hires Distilled CFG Scale"] = self.hr_distilled_cfg
@@ -1894,7 +1888,7 @@ class StableDiffusionProcessingImg2Img(StableDiffusionProcessing):
 
     def sample(self, conditioning, unconditional_conditioning, seeds, subseeds, subseed_strength, prompts):
         x = self.rng.next()
-        self.sd_model.set_shift(shift=self.distilled_cfg_scale)
+        self.sd_model.set_shift(shift=self.distilled_cfg_scale, width=self.width, height=self.height)
 
         if shared.sd_model.is_wan and args.dynamic_args.wan:  # enforce batch_size of 1
             x = x[0].unsqueeze(0)
