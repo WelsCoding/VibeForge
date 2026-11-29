@@ -32,6 +32,135 @@ class GradioTextAreaBind {
 
 const HISTORY_LIMIT = 16;
 
+const DEFORM_TOOLS = ["clone", "move", "grow", "shrink"];
+
+/**
+ * How much a single Grow/Shrink dab scales the content around the brush center.
+ *
+ * The displacement of a dab is ``(pixel - center) * DEFORM_DAB_AMOUNT * weight * strength``.
+ * Because the stroke accumulates these displacements, the value is chosen so that a normal
+ * short stroke deforms about as far as a single dab used to, while holding or scrubbing the
+ * brush keeps deforming further, like the liquify brushes do.
+ */
+const DEFORM_DAB_AMOUNT = 0.05;
+
+/**
+ * How far one dab pushes a pixel of the Distort Grow/Shrink tools.
+ *
+ * This is the displacement vector of Krita's deform scale brush: the sample point of a dab is
+ * ``center + (pixel - center) / factor`` with a factor > 1 for grow and < 1 for shrink, so the
+ * pixel moves by ``(pixel - center) * (1 - 1 / factor)``. Returning the vector (instead of the
+ * sample point) lets the stroke accumulate it per pixel, exactly like the move tool, which is
+ * what keeps repeated dabs from stacking ghost copies of the content on top of each other.
+ *
+ * @param {string} tool "grow" | "shrink"
+ * @param {number} px destination pixel (canvas space)
+ * @param {number} py destination pixel (canvas space)
+ * @param {number} centerX brush center (canvas space)
+ * @param {number} centerY brush center (canvas space)
+ * @param {number} weight 0..1 falloff weight at this pixel
+ * @param {number} strength 0..1 brush opacity
+ * @returns {[number, number]} the displacement of this dab
+ */
+function forgeDeformDelta(tool, px, py, centerX, centerY, weight, strength) {
+    // grow pushes the content outwards, shrink pulls it inwards
+    const sign = tool === "grow" ? 1.0 : -1.0;
+    const scale = sign * DEFORM_DAB_AMOUNT * weight * strength;
+    return [(px - centerX) * scale, (py - centerY) * scale];
+}
+
+/**
+ * Where a pixel under the brush is sampled from for a single dab.
+ *
+ * @param {string} tool one of "clone" | "grow" | "shrink"
+ * @param {number} px destination pixel (canvas space)
+ * @param {number} py destination pixel (canvas space)
+ * @param {number} centerX brush center (canvas space)
+ * @param {number} centerY brush center (canvas space)
+ * @param {number} weight 0..1 falloff weight at this pixel
+ * @param {number} strength 0..1 brush opacity
+ * @param {[number, number]} offset clone offset
+ * @returns {[number, number]} the source pixel
+ *
+ * The move tool is not handled here: it accumulates a displacement per pixel for the whole
+ * stroke, see ``forgeMoveDisplacement``.
+ */
+function forgeDeformSamplePoint(tool, px, py, centerX, centerY, weight, strength, offset) {
+    if (tool === "clone") {
+        return [px - offset[0], py - offset[1]];
+    }
+
+    const [deltaX, deltaY] = forgeDeformDelta(tool, px, py, centerX, centerY, weight, strength);
+    return [px - deltaX, py - deltaY];
+}
+
+/**
+ * Accumulated displacement of one pixel for the Distort Move tool.
+ *
+ * Every dab adds ``dabDelta * weight * strength`` to the displacement that the pixel already
+ * has, so a full strength brush drag moves the pixels exactly with the cursor, and the effects
+ * of a stroke add up instead of only smearing the sampled area once. Because the new
+ * displacement is read through the inverse of the old one, the result stays a bijective
+ * mapping: pixels are moved, not blurred.
+ *
+ * @param {number} accumulated current displacement of the pixel (canvas space)
+ * @param {number} dabDelta movement of the cursor during this dab
+ * @param {number} weight 0..1 falloff weight at this pixel
+ * @param {number} strength 0..1 brush opacity
+ * @returns {number} the new displacement
+ */
+function forgeMoveDisplacement(accumulated, dabDelta, weight, strength) {
+    return accumulated + dabDelta * weight * strength;
+}
+
+/**
+ * Writes the bilinearly interpolated snapshot pixel at (sourceX, sourceY) into ``target`` at
+ * ``targetIndex``. Distort Move samples this way, otherwise a moving edge produces jagged,
+ * aliased pixels. Returns ``false`` when the source pixel is outside of the canvas.
+ */
+function bilinearSample(data, baseWidth, baseHeight, sourceX, sourceY, target, targetIndex) {
+    if (sourceX < 0 || sourceY < 0 || sourceX > baseWidth - 1 || sourceY > baseHeight - 1) return false;
+
+    const x0 = Math.floor(sourceX);
+    const y0 = Math.floor(sourceY);
+    const x1 = Math.min(baseWidth - 1, x0 + 1);
+    const y1 = Math.min(baseHeight - 1, y0 + 1);
+    const fx = sourceX - x0;
+    const fy = sourceY - y0;
+
+    const index00 = (y0 * baseWidth + x0) * 4;
+    const index10 = (y0 * baseWidth + x1) * 4;
+    const index01 = (y1 * baseWidth + x0) * 4;
+    const index11 = (y1 * baseWidth + x1) * 4;
+
+    const w00 = (1 - fx) * (1 - fy);
+    const w10 = fx * (1 - fy);
+    const w01 = (1 - fx) * fy;
+    const w11 = fx * fy;
+
+    for (let channel = 0; channel < 4; channel++) {
+        target[targetIndex + channel] = Math.round(data[index00 + channel] * w00 + data[index10 + channel] * w10 + data[index01 + channel] * w01 + data[index11 + channel] * w11);
+    }
+
+    return true;
+}
+
+/** Falloff curve for the tools; brush softness (0..100) flattens it. */
+function forgeBrushFalloff(distance, softness) {
+    const exponent = 1.0 + Math.min(100, Math.max(0, softness)) / 12.0;
+    return Math.pow(1.0 - Math.min(1.0, Math.max(0.0, distance)), exponent);
+}
+
+/** How strongly a tool modifies the pixels, driven by the Brush Opacity slider. */
+function forgeBrushStrength(opacity) {
+    return Math.min(1.0, Math.max(0.0, opacity / 100.0));
+}
+
+if (typeof module !== "undefined" && module.exports) {
+    module.exports = {forgeDeformSamplePoint, forgeDeformDelta, forgeMoveDisplacement, forgeBrushFalloff, forgeBrushStrength, DEFORM_TOOLS};
+}
+
+
 class ForgeCanvas {
     constructor(
         uuid,
@@ -48,6 +177,7 @@ class ForgeCanvas {
         scribbleAlphaFixed = false,
         scribbleSoftness = 0,
         scribbleSoftnessFixed = false,
+        tools = false,
     ) {
         this.gradio_config = gradio_config;
         this.uuid = uuid;
@@ -78,6 +208,17 @@ class ForgeCanvas {
         this.scribbleAlphaFixed = scribbleAlphaFixed;
         this.scribbleSoftness = scribbleSoftness;
         this.scribbleSoftnessFixed = scribbleSoftnessFixed;
+
+        this.tools = tools;
+        this.active_tool = "brush";
+        this.clone_source = null;
+        this.clone_offset = null;
+        this.clone_stroke_origin = null;
+        this.clone_stroke_counter = 0;
+        this.deform_stroke_base = null;
+        this.deform_last_point = null;
+        this.move_displacement = null;
+        this.toolHintTimeout_ = null;
 
         this.history = [];
         this.historyIndex = -1;
@@ -118,6 +259,9 @@ class ForgeCanvas {
 
         const uploadHint = document.getElementById(`uploadHint_${self.uuid}`);
         const scribbleIndicator = document.getElementById(`scribbleIndicator_${self.uuid}`);
+        const cloneSourceIndicator = document.getElementById(`cloneSourceIndicator_${self.uuid}`);
+        const toolHint = document.getElementById(`toolHint_${self.uuid}`);
+        const toolGroup = document.getElementById(`toolGroup_${self.uuid}`);
 
         minButton.style.display = "none";
         this.maximized = false;
@@ -158,6 +302,14 @@ class ForgeCanvas {
 
         const drawContext = drawingCanvas.getContext("2d", { willReadFrequently: true });
         self.drawingCanvas_ = drawingCanvas;
+
+        self.cloneIndicator_ = cloneSourceIndicator;
+        self.toolHint_ = toolHint;
+        self.imageContainer_ = imageContainer;
+
+        if (self.tools) {
+            self.initTools(toolGroup, toolHint, cloneSourceIndicator);
+        }
 
         if (self.no_scribbles) {
             toolbar.querySelector(".forge-toolbar-box-b").style.display = "none";
@@ -201,6 +353,12 @@ class ForgeCanvas {
             self.drawing = false;
             drawingCanvas.style.cursor = "";
             scribbleIndicator.style.display = "none";
+            self.deform_stroke_base = null;
+            self.deform_last_point = null;
+
+            self.move_displacement = null;
+
+            self.updateToolHint();
             self.saveState();
         }
 
@@ -266,6 +424,21 @@ class ForgeCanvas {
 
         drawingCanvas.addEventListener("pointerdown", (e) => {
             if (!self.img || e.button !== 0 || self.no_scribbles) return;
+
+            if (self.tools && self.active_tool === "clone") {
+                if (e.ctrlKey) {
+                    // like Krita: [Ctrl] + Click sets the clone source
+                    e.preventDefault();
+                    self.setCloneSource(e);
+                    return;
+                }
+                if (!self.clone_source) {
+                    e.preventDefault();
+                    self.flashToolHint("Clone: [Ctrl] + Click to pick the clone source first");
+                    return;
+                }
+            }
+
             e.preventDefault();
             drawingCanvas.setPointerCapture(e.pointerId);
             self.drawing = true;
@@ -273,6 +446,7 @@ class ForgeCanvas {
             scribbleIndicator.style.display = "none";
             self.temp_draw_points = [];
             self.temp_draw_bg = drawContext.getImageData(0, 0, drawingCanvas.width, drawingCanvas.height);
+            self.beginToolStroke(e);
             self.handleDraw(e);
         });
 
@@ -380,6 +554,7 @@ class ForgeCanvas {
             self.imgX = x - (x - self.imgX) * newScale;
             self.imgY = y - (y - self.imgY) * newScale;
             self.drawImage();
+            self.updateCloneIndicator();
             resetScribble(e, rect);
         });
 
@@ -441,7 +616,7 @@ class ForgeCanvas {
 
         document.addEventListener("keydown", (e) => {
             if (!self.pointerInsideContainer) return;
-            if (e.shiftKey) {
+            if (e.shiftKey && self.active_tool === "brush") {
                 e.preventDefault();
                 if (this._original_alpha === null) this._original_alpha = scribbleAlpha.value;
                 scribbleAlpha.value = 0.0;
@@ -509,12 +684,411 @@ class ForgeCanvas {
         });
     }
 
+    // ------------------------------------------------------------------
+    // tools (only created for canvases that opted into the extra tools)
+    // ------------------------------------------------------------------
+
+    initTools(toolGroup, toolHint, cloneSourceIndicator) {
+        const self = this;
+        self.toolButtons_ = {};
+
+        if (toolGroup) {
+            toolGroup.style.display = "inline-flex";
+            toolGroup.querySelectorAll(".forge-tool-btn").forEach((button) => {
+                const tool = button.dataset.tool;
+                self.toolButtons_[tool] = button;
+                button.addEventListener("click", () => {
+                    self.setTool(tool);
+                });
+            });
+        }
+
+        self.updateCloneIndicator();
+        self.updateToolHint();
+    }
+
+    setTool(tool) {
+        if (!this.tools) return;
+        if (!["brush", "clone", "move", "grow", "shrink"].includes(tool)) return;
+
+        this.active_tool = tool;
+        this.drawing = false;
+        this.deform_stroke_base = null;
+        this.deform_last_point = null;
+        this.move_displacement = null;
+
+        for (const [name, button] of Object.entries(this.toolButtons_ || {})) {
+            button.classList.toggle("forge-tool-active", name === tool);
+        }
+
+        const canvas = this.drawingCanvas_;
+        if (canvas) canvas.style.cursor = "";
+
+        this.updateCloneIndicator();
+        this.updateToolHint();
+    }
+
+    updateToolHint() {
+        const hint = this.toolHint_;
+        if (!hint) return;
+
+        const hints = {
+            clone: this.clone_source
+                ? "Clone: Ctrl + Click to set a new source"
+                : "Clone: Ctrl + Click to set the clone source",
+            move: "Distort Move: drag to push the pixels",
+            grow: "Distort Grow: drag to bubble up the pixels",
+            shrink: "Distort Shrink: drag to pinch the pixels",
+        };
+
+        const text = hints[this.active_tool];
+        if (!text) {
+            hint.style.display = "none";
+            hint.textContent = "";
+            return;
+        }
+
+        hint.textContent = text;
+        hint.style.display = "block";
+    }
+
+    flashToolHint(text, timeout = 2200) {
+        const hint = this.toolHint_;
+        if (!hint) return;
+        hint.textContent = text;
+        hint.style.display = "block";
+        clearTimeout(this.toolHintTimeout_);
+        this.toolHintTimeout_ = setTimeout(() => {
+            this.updateToolHint();
+        }, timeout);
+    }
+
+    getBrushRadius() {
+        // same size as the visual brush indicator, in canvas pixels
+        return (this.scribbleWidth / (this.scribbleWidthConsistent ? this.imgScale : 1.0)) * 2;
+    }
+
+    getBrushStrength() {
+        // Brush Opacity drives the strength of the deform / clone tools
+        return forgeBrushStrength(this.scribbleAlpha);
+    }
+
+    canvasPointToContainer(point) {
+        return { x: this.imgX + point[0] * this.imgScale, y: this.imgY + point[1] * this.imgScale };
+    }
+
+    eventToImagePoint(e) {
+        const canvas = this.drawingCanvas_;
+        const rect = canvas.getBoundingClientRect();
+        return { x: (e.clientX - rect.left) / this.imgScale, y: (e.clientY - rect.top) / this.imgScale };
+    }
+
+    updateCloneIndicator() {
+        const indicator = this.cloneIndicator_;
+        if (!indicator) return;
+
+        if (!this.tools || this.active_tool !== "clone" || !this.clone_source || !this.img) {
+            indicator.style.display = "none";
+            return;
+        }
+
+        const size = Math.max(8, this.getBrushRadius() * 2 * this.imgScale);
+        const position = this.canvasPointToContainer(this.clone_source);
+
+        indicator.style.width = `${size}px`;
+        indicator.style.height = `${size}px`;
+        indicator.style.left = `${position.x - size / 2}px`;
+        indicator.style.top = `${position.y - size / 2}px`;
+        indicator.style.display = "block";
+
+        const cross = indicator.querySelector(".forge-clone-source-cross");
+        if (cross) {
+            const crossSize = Math.max(5, Math.min(11, size / 4));
+            cross.style.width = `${crossSize}px`;
+            cross.style.height = `${crossSize}px`;
+        }
+    }
+
+    setCloneSource(e) {
+        const point = this.eventToImagePoint(e);
+        this.clone_source = [point.x, point.y];
+        this.clone_offset = null;
+        this.updateCloneIndicator();
+        this.updateToolHint();
+    }
+
+    beginToolStroke(e) {
+        if (!this.tools) return;
+
+        const point = this.eventToImagePoint(e);
+
+        if (this.active_tool === "clone") {
+            if (!this.clone_offset) {
+                this.clone_offset = [point.x - this.clone_source[0], point.y - this.clone_source[1]];
+            }
+            this.clone_stroke_origin = [point.x, point.y];
+            this.clone_stroke_counter = 0;
+            return;
+        }
+
+        if (this.active_tool === "move" || this.active_tool === "grow" || this.active_tool === "shrink") {
+            this.deform_stroke_base = this.captureStrokeBase();
+            this.deform_last_point = point;
+
+            if (this.active_tool === "move") {
+                // one entry per touched canvas pixel: the accumulated displacement of the stroke,
+                // which keeps the pixels moving with the cursor instead of being resampled again
+                this.move_displacement = new Map();
+            }
+        }
+    }
+
+    captureStrokeBase() {
+        // The clone/deform tools always work on the pixels from the beginning of the stroke.
+        // Like Krita's "clone from all visible layers", the visible image is sampled, while the
+        // resulting pixels are written into the drawing layer (only inside the current brush).
+        const canvas = this.drawingCanvas_;
+
+        if (!this.composite_canvas_) {
+            this.composite_canvas_ = document.createElement("canvas");
+            this.composite_ctx_ = this.composite_canvas_.getContext("2d", { willReadFrequently: true });
+        }
+
+        const compositeCanvas = this.composite_canvas_;
+        const compositeCtx = this.composite_ctx_;
+
+        if (compositeCanvas.width !== canvas.width || compositeCanvas.height !== canvas.height) {
+            compositeCanvas.width = canvas.width;
+            compositeCanvas.height = canvas.height;
+        }
+
+        compositeCtx.clearRect(0, 0, compositeCanvas.width, compositeCanvas.height);
+
+        const image = document.getElementById(`image_${this.uuid}`);
+        if (this.img && image) {
+            compositeCtx.drawImage(image, 0, 0, compositeCanvas.width, compositeCanvas.height);
+        }
+
+        compositeCtx.drawImage(canvas, 0, 0);
+
+        return compositeCtx.getImageData(0, 0, compositeCanvas.width, compositeCanvas.height);
+    }
+
+    deformAt(e) {
+        const canvas = this.drawingCanvas_;
+        const ctx = canvas.getContext("2d");
+        const base = this.deform_stroke_base || this.captureStrokeBase();
+        const point = this.eventToImagePoint(e);
+        const radius = Math.max(2, this.getBrushRadius());
+        const strength = this.getBrushStrength();
+        const tool = this.active_tool;
+
+        if (strength <= 0) {
+            this.deform_last_point = point;
+            return;
+        }
+
+        const aperture = radius + 1;
+
+        const bounds = {
+            x0: Math.max(0, Math.floor(point.x - aperture)),
+            y0: Math.max(0, Math.floor(point.y - aperture)),
+            x1: Math.min(canvas.width, Math.ceil(point.x + aperture)),
+            y1: Math.min(canvas.height, Math.ceil(point.y + aperture)),
+        };
+
+        if (bounds.x1 <= bounds.x0 || bounds.y1 <= bounds.y0) return;
+
+        const width = bounds.x1 - bounds.x0;
+        const height = bounds.y1 - bounds.y0;
+        const baseWidth = canvas.width;
+        const baseHeight = canvas.height;
+        const composite = base.data;
+        const offset = this.clone_offset || [0, 0];
+
+        let dx = 0;
+        let dy = 0;
+        if (tool === "move" && this.deform_last_point) {
+            dx = point.x - this.deform_last_point.x;
+            dy = point.y - this.deform_last_point.y;
+        }
+
+        const isMove = tool === "move";
+        // Move, Grow and Shrink all move pixels instead of blending copies of them, so they use
+        // the same per-pixel displacement map and always sample the snapshot of the stroke start
+        const isDisplace = isMove || tool === "grow" || tool === "shrink";
+        if (isDisplace && !this.move_displacement) this.move_displacement = new Map();
+        const displacement = isDisplace ? this.move_displacement : null;
+
+        // collect the new pixel values for the area under the brush
+        const overlay = ctx.createImageData(width, height);
+        const overlayData = overlay.data;
+        // "touched" only counts the pixels that are written into the drawing layer
+        let touched = false;
+        // "filled" counts the pixels written by the clone/deform blending below
+        let filled = false;
+        // "moved" counts the pixels written by the displacement tools
+        let moved = false;
+        // the displacement tools also have to write transparent pixels, see below
+        const writeMask = isDisplace ? new Uint8Array(width * height) : null;
+
+        for (let y = 0; y < height; y++) {
+            for (let x = 0; x < width; x++) {
+                const px = bounds.x0 + x;
+                const py = bounds.y0 + y;
+                const localX = px - point.x;
+                const localY = py - point.y;
+                const distance = Math.sqrt(localX * localX + localY * localY) / radius;
+
+                // never paint outside of the brush, just like a Krita deform dab
+                if (distance > 1.0) continue;
+
+                // softness controls how quickly the effect fades towards the edge of the brush
+                const weight = forgeBrushFalloff(distance, this.scribbleSoftness);
+                if (weight <= 0.001) continue;
+
+                const currentIndex = (py * baseWidth + px) * 4;
+                const currentAlpha = composite[currentIndex + 3] / 255;
+
+                const outIndex = (y * width + x) * 4;
+                // Brush Opacity limits the strength of a single dab, exactly like the opacity of
+                // a Krita deform/clone dab: the edges of the brush fade out instead of leaving a
+                // hard ring where the content starts to move
+                const alpha = weight * strength;
+
+                let sourceRed;
+                let sourceGreen;
+                let sourceBlue;
+                let sourceAlpha;
+
+                // keyed by the absolute pixel position: the sampled area follows the cursor, so a
+                // brush-local index would point at a different pixel on every dab
+                const cell = py * baseWidth + px;
+
+                if (isDisplace) {
+                    // Distort Move/Grow/Shrink work like the liquify brushes of Krita: every dab
+                    // adds a displacement to the pixels under it and the result is always sampled
+                    // from the snapshot taken at the start of the stroke. Accumulating the
+                    // displacement (instead of alpha blending a shifted copy of the layer) is what
+                    // keeps a long stroke from leaving halos: the content is moved, never stacked.
+                    const previous = displacement.get(cell);
+
+                    const [dabX, dabY] = isMove
+                        ? [forgeMoveDisplacement(0, dx, weight, strength), forgeMoveDisplacement(0, dy, weight, strength)]
+                        : forgeDeformDelta(tool, px, py, point.x, point.y, weight, strength);
+
+                    let accumulatedX = (previous ? previous.dx : 0) + dabX;
+                    let accumulatedY = (previous ? previous.dy : 0) + dabY;
+
+                    // a pixel never samples further away than one brush radius, otherwise a long
+                    // stroke would drag content from arbitrarily far away into the brush
+                    const length = Math.sqrt(accumulatedX * accumulatedX + accumulatedY * accumulatedY);
+                    if (length > radius) {
+                        accumulatedX *= radius / length;
+                        accumulatedY *= radius / length;
+                    }
+
+                    // the brush edge falls off to weight 0, so the moved content merges into the
+                    // untouched surroundings without a hard seam
+                    if (accumulatedX === 0 && accumulatedY === 0) continue;
+
+                    const sourceX = px - accumulatedX;
+                    const sourceY = py - accumulatedY;
+
+                    // the content that was under the brush replaces whatever the pixel shows, so
+                    // the result is a translation of the pixels instead of a translucent overlay
+                    bilinearSample(composite, baseWidth, baseHeight, sourceX, sourceY, overlayData, outIndex);
+                    displacement.set(cell, { dx: accumulatedX, dy: accumulatedY });
+                    // transparent sources must be written as well, otherwise the content the
+                    // move vacated would stay behind
+                    writeMask[y * width + x] = 1;
+                    moved = true;
+
+                    continue;
+                } else {
+                    const [srcX, srcY] = forgeDeformSamplePoint(tool, px, py, point.x, point.y, weight, strength, offset);
+                    const sampleX = Math.round(srcX);
+                    const sampleY = Math.round(srcY);
+
+                    // samples outside of the canvas are treated as transparent
+                    if (sampleX < 0 || sampleY < 0 || sampleX >= baseWidth || sampleY >= baseHeight) continue;
+
+                    const sourceIndex = (sampleY * baseWidth + sampleX) * 4;
+                    sourceRed = composite[sourceIndex] / 255;
+                    sourceGreen = composite[sourceIndex + 1] / 255;
+                    sourceBlue = composite[sourceIndex + 2] / 255;
+                    sourceAlpha = composite[sourceIndex + 3] / 255;
+                }
+
+                const outAlpha = sourceAlpha * alpha + currentAlpha * (1.0 - alpha);
+
+                if (outAlpha <= 0.001) continue;
+
+                const currentRed = composite[currentIndex] / 255;
+                const currentGreen = composite[currentIndex + 1] / 255;
+                const currentBlue = composite[currentIndex + 2] / 255;
+
+                const sources = [sourceRed, sourceGreen, sourceBlue];
+                const currents = [currentRed, currentGreen, currentBlue];
+
+                for (let channel = 0; channel < 3; channel++) {
+                    const blended = (sources[channel] * sourceAlpha * alpha + currents[channel] * currentAlpha * (1.0 - alpha)) / outAlpha;
+                    overlayData[outIndex + channel] = Math.round(Math.min(1.0, blended) * 255);
+                }
+                overlayData[outIndex + 3] = Math.round(outAlpha * 255);
+                filled = true;
+            }
+        }
+
+        if (!touched && !filled && !moved) return;
+
+        // write the touched pixels into the drawing layer (replacing the old ones)
+        const existing = ctx.getImageData(bounds.x0, bounds.y0, width, height);
+        const existingData = existing.data;
+        for (let i = 3; i < overlayData.length; i += 4) {
+            if (overlayData[i] <= 0 && !(writeMask && writeMask[(i - 3) / 4])) continue;
+            existingData[i - 3] = overlayData[i - 3];
+            existingData[i - 2] = overlayData[i - 2];
+            existingData[i - 1] = overlayData[i - 1];
+            existingData[i] = overlayData[i];
+        }
+
+        ctx.putImageData(existing, bounds.x0, bounds.y0);
+
+        if (this.contrast_scribbles) {
+            this.applyContrastPattern(bounds);
+        }
+
+        this.deform_last_point = point;
+    }
+
+    applyContrastPattern(bounds) {
+        const canvas = this.drawingCanvas_;
+        const ctx = canvas.getContext("2d");
+        const data = ctx.getImageData(bounds.x0, bounds.y0, bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
+        const pixels = data.data;
+        for (let i = 0; i < pixels.length; i += 4) {
+            if (pixels[i + 3] > 0) {
+                pixels[i] = 0;
+                pixels[i + 1] = 0;
+                pixels[i + 2] = 0;
+                pixels[i + 3] = 255;
+            }
+        }
+        ctx.putImageData(data, bounds.x0, bounds.y0);
+    }
+
     handleDraw(e) {
         const canvas = this.drawingCanvas_;
         const ctx = canvas.getContext("2d");
         const rect = canvas.getBoundingClientRect();
         const x = (e.clientX - rect.left) / this.imgScale;
         const y = (e.clientY - rect.top) / this.imgScale;
+
+        if (this.tools && this.active_tool !== "brush") {
+            this.deformAt(e);
+            return;
+        }
 
         this.temp_draw_points.push([x, y]);
         ctx.putImageData(this.temp_draw_bg, 0, 0);
@@ -688,6 +1262,8 @@ class ForgeCanvas {
             image.src = "";
             image.style.display = "none";
         }
+
+        if (this.tools) this.updateCloneIndicator();
     }
 
     adjustInitialPositionAndScale() {

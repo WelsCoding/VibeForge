@@ -18,7 +18,7 @@
         <img id="image_forge_mixin" draggable="false" class="forge-image">
         <canvas id="drawingCanvas_forge_mixin" class="forge-drawing-canvas" style="position:absolute;top:0;left:0;"
             width="1" height="1"></canvas>
-        <div class="forge-toolbar" id="toolbar_forge_mixin" title="[Shift] for Eraser">
+        <div class="forge-toolbar" id="toolbar_forge_mixin" title="[Shift] for Eraser (Brush)&#10;[Ctrl] + Click sets the Clone source">
             <div class="forge-toolbar-box-a">
                 <button id="maxButton_forge_mixin" class="forge-btn" title="Maximize [F]">⛶</button>
                 <button id="minButton_forge_mixin" class="forge-btn" title="Minimize [F]">➖</button>
@@ -28,6 +28,48 @@
                 <button id="resetButton_forge_mixin" class="forge-btn" title="Reset [Ctrl + X]">🔄</button>
                 <button id="undoButton_forge_mixin" class="forge-btn" title="Undo [Ctrl + Z]">↩️</button>
                 <button id="redoButton_forge_mixin" class="forge-btn" title="Redo [Ctrl + Y]">↪️</button>
+                <div class="forge-tool-group" id="toolGroup_forge_mixin" style="display: none">
+                    <button id="toolClone_forge_mixin" class="forge-btn forge-tool-btn" data-tool="clone"
+                        title="Clone Tool&#10;Ctrl + Click to set the clone source&#10;samples the visible image, so it works on the original pixels">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                            stroke-linecap="round" stroke-linejoin="round">
+                            <circle cx="12" cy="12" r="9" stroke-dasharray="2.5 2.5"></circle>
+                            <path d="M15.6 9.2a4.2 4.2 0 1 0 0 5.6" stroke-width="2.4"></path>
+                        </svg>
+                    </button>
+                    <button id="toolMove_forge_mixin" class="forge-btn forge-tool-btn" data-tool="move"
+                        title="Distort Move&#10;drag to pull/nudge the pixels underneath the brush">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                            stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M3 17c2.4 0 3.2-3.6 5.6-3.6 2.4 0 2 3 4.4 3 1.6 0 2.4-1.4 3.2-2.6"></path>
+                            <path d="M14.4 11.2 18.8 9l-1.2 4.7"></path>
+                        </svg>
+                    </button>
+                    <button id="toolGrow_forge_mixin" class="forge-btn forge-tool-btn" data-tool="grow"
+                        title="Distort Grow&#10;bubbles up / magnifies the pixels underneath the brush">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+                            stroke-linecap="round">
+                            <path d="M4 12h8M8 8v8"></path>
+                            <path d="M13 12h8M17 8v8"></path>
+                        </svg>
+                    </button>
+                    <button id="toolShrink_forge_mixin" class="forge-btn forge-tool-btn" data-tool="shrink"
+                        title="Distort Shrink&#10;pinches / shrinks the pixels underneath the brush">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+                            stroke-linecap="round">
+                            <path d="M3 12h7M14 12h7"></path>
+                        </svg>
+                    </button>
+                    <button id="toolBrush_forge_mixin" class="forge-btn forge-tool-btn forge-tool-active"
+                        data-tool="brush" title="Brush (default)&#10;paint with the brush color&#10;[Shift] for Eraser">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                            stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M20.5 3.5c-2-1.4-4.2.4-9.6 5.8l1.8 1.8c5.4-5.4 7.2-7.6 5.8-9.6z" fill="currentColor"
+                                stroke="none"></path>
+                            <path d="M10.4 9.8 8.6 8 4.9 11.7a5.2 5.2 0 0 0-1.4 2.5L2.5 18l3.8-1a5.2 5.2 0 0 0 2.5-1.4z"></path>
+                        </svg>
+                    </button>
+                </div>
             </div>
             <div class="forge-toolbar-box-b">
                 <div class="forge-color-picker-block" title="Color Picker [E]" id="scribbleColorBlock_forge_mixin">
@@ -54,5 +96,9 @@
             </div>
         </div>
         <div id="scribbleIndicator_forge_mixin" class="forge-scribble-indicator"></div>
+        <div id="cloneSourceIndicator_forge_mixin" class="forge-clone-source-indicator" style="display: none">
+            <div class="forge-clone-source-cross"></div>
+        </div>
+        <div id="toolHint_forge_mixin" class="forge-tool-hint" style="display: none"></div>
     </div>
 </div>

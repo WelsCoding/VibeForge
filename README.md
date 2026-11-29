@@ -126,6 +126,15 @@ The name "Forge" is inspired by "Minecraft Forge". This project aims to become t
 - [X] Enforce Resolution Steps
     - dimensions must be multiples of `64` by default
     - adjust in **Settings/System**
+- [X] Implement Native Aspect Ratio Buttons
+    - under **Width**/**Height**: aspect ratio, static resolution, orientation, and mode buttons
+    - `Offset` mode keeps the average resolution; `1 Dim` mode only changes one dimension
+    - ported from [--sd-webui-ar-plusplus](https://github.com/altoiddealer/--sd-webui-ar-plusplus)
+- [X] Implement Canvas Edit Tools for **Inpaint sketch**
+    - `Clone` (`Ctrl` + Click sets the source), `Distort Move`, `Distort Grow`, `Distort Shrink`
+    - behave like the equivalent [Krita](https://github.com/KDE/krita) brush engines
+    - honor `Brush Width`, `Brush Opacity`, and `Brush Softness`
+    - `Fixed Brush Size` is now enabled by default (**Settings/User Interface**)
 - [X] Support [uv](https://github.com/astral-sh/uv) package manager
     - drastically speed up installation
     - require **manually** installing [uv](https://github.com/astral-sh/uv/releases)
