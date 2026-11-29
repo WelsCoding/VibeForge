@@ -323,11 +323,7 @@ class ForgeCanvas {
             self.deform_stroke_base = null;
             self.deform_last_point = null;
 
-            if (self.move_displacement) {
-                // let the entries with the "outside" mark be written again by the next stroke
-                for (const entry of self.move_displacement.values()) delete entry.outside;
-                self.move_displacement = null;
-            }
+            self.move_displacement = null;
 
             self.updateToolHint();
             self.saveState();
@@ -859,9 +855,7 @@ class ForgeCanvas {
             return;
         }
 
-        // a little wider than the brush: pixels just outside of the last dab may be the only
-        // ones that cover the content a moved pixel now shows, so they are sampled as well
-        const aperture = radius + 2;
+        const aperture = radius + 1;
 
         const bounds = {
             x0: Math.max(0, Math.floor(point.x - aperture)),
@@ -899,6 +893,8 @@ class ForgeCanvas {
         let filled = false;
         // "moved" counts the pixels written by the Distort Move tool
         let moved = false;
+        // the Distort Move tool also has to write transparent pixels, see below
+        const writeMask = isMove ? new Uint8Array(width * height) : null;
 
         for (let y = 0; y < height; y++) {
             for (let x = 0; x < width; x++) {
@@ -908,13 +904,12 @@ class ForgeCanvas {
                 const localY = py - point.y;
                 const distance = Math.sqrt(localX * localX + localY * localY) / radius;
 
-                // the move tool also picks up the pixels right outside of the brush so the
-                // content that is dragged into the brush has no seam at its leading edge
-                if (distance > 1.0 && !(isMove && distance <= 1.0 + 2.0 / radius)) continue;
+                // never paint outside of the brush, just like a Krita deform dab
+                if (distance > 1.0) continue;
 
                 // softness controls how quickly the effect fades towards the edge of the brush
-                const weight = forgeBrushFalloff(Math.min(1.0, distance), this.scribbleSoftness);
-                if (weight <= 0.001 && !(isMove && distance > 1.0)) continue;
+                const weight = forgeBrushFalloff(distance, this.scribbleSoftness);
+                if (weight <= 0.001) continue;
 
                 const currentIndex = (py * baseWidth + px) * 4;
                 const currentAlpha = composite[currentIndex + 3] / 255;
@@ -930,45 +925,34 @@ class ForgeCanvas {
                 let sourceBlue;
                 let sourceAlpha;
 
-                const cell = y * width + x;
+                // keyed by the absolute pixel position: the sampled area follows the cursor, so a
+                // brush-local index would point at a different pixel on every dab
+                const cell = py * baseWidth + px;
 
                 if (isMove) {
+                    // Distort Move works like the liquify/move brush of Krita: every dab adds a
+                    // displacement to the pixels under it and the result is always sampled from
+                    // the snapshot taken at the start of the stroke. Because the displacement
+                    // accumulates, a whole drag translates the content instead of smearing it.
                     const previous = displacement.get(cell);
+                    const accumulatedX = forgeMoveDisplacement(previous ? previous.dx : 0, dx, weight, strength);
+                    const accumulatedY = forgeMoveDisplacement(previous ? previous.dy : 0, dy, weight, strength);
 
-                    if (distance > 1.0) {
-                        // never paint outside of the brush: pixels moved by an earlier dab keep
-                        // showing their content and are written once, everything else is left alone
-                        if (!previous || previous.outside) continue;
+                    // the brush edge falls off to weight 0, so the moved content merges into the
+                    // untouched surroundings without a hard seam
+                    if (accumulatedX === 0 && accumulatedY === 0) continue;
 
-                        if (!bilinearSample(composite, baseWidth, baseHeight, previous.sourceX, previous.sourceY, overlayData, outIndex)) continue;
-
-                        previous.outside = true;
-                        moved = true;
-                        continue;
-                    }
-
-                    // Distort Move accumulates a displacement per pixel, so pixels that were
-                    // already moved keep sampling from their origin and the whole stroke adds up
-                    // instead of only smearing the sampled area once.
-
-                    // pixels that this stroke already moved keep moving with the cursor 1:1,
-                    // otherwise a soft brush edge would only move at a fraction of the drag and
-                    // leave visible stripes where the displacement changes between samples
-                    const accumulatedX = previous ? previous.dx + dx : forgeMoveDisplacement(0, dx, weight, strength);
-                    const accumulatedY = previous ? previous.dy + dy : forgeMoveDisplacement(0, dy, weight, strength);
                     const sourceX = px - accumulatedX;
                     const sourceY = py - accumulatedY;
 
                     // the content that was under the brush replaces whatever the pixel shows, so
                     // the result is a translation of the pixels instead of a translucent overlay
-                    if (bilinearSample(composite, baseWidth, baseHeight, sourceX, sourceY, overlayData, outIndex)) {
-                        displacement.set(cell, { dx: accumulatedX, dy: accumulatedY, sourceX, sourceY });
-                        moved = true;
-                    } else if (previous && bilinearSample(composite, baseWidth, baseHeight, previous.sourceX, previous.sourceY, overlayData, outIndex)) {
-                        // this pixel cannot be moved any further (it would leave the canvas):
-                        // keep what the previous dab produced
-                        moved = true;
-                    }
+                    bilinearSample(composite, baseWidth, baseHeight, sourceX, sourceY, overlayData, outIndex);
+                    displacement.set(cell, { dx: accumulatedX, dy: accumulatedY });
+                    // transparent sources must be written as well, otherwise the content the
+                    // move vacated would stay behind
+                    writeMask[y * width + x] = 1;
+                    moved = true;
 
                     continue;
                 } else {
@@ -1012,7 +996,7 @@ class ForgeCanvas {
         const existing = ctx.getImageData(bounds.x0, bounds.y0, width, height);
         const existingData = existing.data;
         for (let i = 3; i < overlayData.length; i += 4) {
-            if (overlayData[i] <= 0) continue;
+            if (overlayData[i] <= 0 && !(writeMask && writeMask[(i - 3) / 4])) continue;
             existingData[i - 3] = overlayData[i - 3];
             existingData[i - 2] = overlayData[i - 2];
             existingData[i - 1] = overlayData[i - 1];
