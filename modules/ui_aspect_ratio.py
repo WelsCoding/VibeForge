@@ -30,9 +30,9 @@ DEFAULT_ASPECT_RATIOS = [
 ]
 
 DEFAULT_RESOLUTIONS = [
-    ((512, 512), "512"),
     ((768, 768), "768"),
     ((1024, 1024), "1024"),
+    ((1280, 1280), "1280"),
     ((1536, 1536), "1536"),
     ((2048, 2048), "2048"),
 ]
@@ -53,6 +53,10 @@ DEFAULT_STATE = {"locked": False, "average": 0, "mode": "offset", "portrait": Fa
 # the range of the "Width"/"Height" sliders in modules/ui.py
 MIN_DIMENSION = 64
 MAX_DIMENSION = 4096
+
+# diffusion models work on latents that are 1/8 of the resolution and most of them need the
+# latent to be a multiple of 8 as well, so the pixel dimensions have to be multiples of 64
+RECOMMENDED_DIMENSION_STEP = 64
 
 
 # ---------------------------------------------------------------------------
@@ -135,6 +139,9 @@ def dimensions_for(
     if portrait:
         numerator, denominator = denominator, numerator
 
+    # never produce a dimension that is not a multiple of 64
+    precision = working_precision(precision)
+
     if mode == "one_dimension":
         # a landscape ratio changes the width, a portrait ratio changes the height
         ratio = round(numerator / denominator, 2)
@@ -157,9 +164,23 @@ def dimensions_for(
     return clamp_dimensions(new_width, new_height, precision)
 
 
+def working_precision(precision: int) -> int:
+    """The rounding used by the buttons.
+
+    ``64`` is enforced even when ``Resolution Step`` was lowered, so the dimensions are always
+    multiples of 64. Larger steps are respected, and a step that is not a multiple of 64 is
+    rounded up to the next multiple of 64.
+    """
+    precision = max(1, int(precision))
+    if precision <= RECOMMENDED_DIMENSION_STEP:
+        return RECOMMENDED_DIMENSION_STEP
+
+    return -(-precision // RECOMMENDED_DIMENSION_STEP) * RECOMMENDED_DIMENSION_STEP
+
+
 def clamp_dimensions(width: float, height: float, precision: int) -> tuple[int, int]:
     """Keep both values inside the range of the Width/Height sliders (64 .. 4096)."""
-    precision = max(1, int(precision))
+    precision = working_precision(precision)
     minimum = MIN_DIMENSION
     maximum = (MAX_DIMENSION // precision) * precision
 
@@ -179,7 +200,7 @@ class AspectRatioPicker:
 
     def __init__(self, width, height, is_img2img: bool, precision: int):
         self.prefix = "img2img" if is_img2img else "txt2img"
-        self.precision = int(precision)
+        self.precision = working_precision(precision)
         prefix = self.prefix
 
         # {"locked": bool, "average": int, "mode": "offset"/"one_dimension", "portrait": bool}
@@ -267,12 +288,13 @@ class AspectRatioPicker:
                         "<br><b>1 Dim</b> mode only changes Width or Height and keeps the other value."
                         f"<br>{LANDSCAPE_ICON}/{PORTRAIT_ICON} flips the aspect ratio, "
                         f"{LOCK_OPEN_ICON}/{LOCK_CLOSED_ICON} freezes the average resolution."
+                        "<br>Both dimensions stay multiples of the precision below."
                         "</p>"
                     ),
                     elem_id=f"{prefix}_ar_info_text",
                 )
                 self.precision_box = gr.Number(
-                    label="Rounding Precision (px)",
+                    label="Rounding Precision (px, multiple of 64)",
                     value=self.precision,
                     interactive=False,
                     precision=0,

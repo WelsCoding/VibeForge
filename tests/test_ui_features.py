@@ -61,7 +61,13 @@ def ar():
 
 @pytest.mark.parametrize(
     "width, height, expected",
-    [(1024, 1024, 1024), (512, 512, 512), (1025, 1024, 1025), (1000, 700, 850), (64, 64, 64)],
+    [
+        (1024, 1024, 1024),
+        (512, 512, 512),
+        (1025, 1024, 1025),
+        (1000, 700, 850),
+        (64, 64, 64),
+    ],
 )
 def test_average_from_dimensions(ar, width, height, expected):
     assert ar.average_from_dimensions(width, height) == expected
@@ -96,30 +102,49 @@ def test_offset_mode_matches_the_extension(ar, ratio, expected):
     ],
 )
 def test_one_dimension_mode_keeps_the_height(ar, ratio, expected):
-    assert ar.dimensions_for(ratio, 1024, 1024, 64, 1024, "one_dimension", False) == expected
+    assert (
+        ar.dimensions_for(ratio, 1024, 1024, 64, 1024, "one_dimension", False)
+        == expected
+    )
 
 
 def test_one_dimension_mode_keeps_the_width_in_portrait(ar):
     # 16:9 flipped is 9:16, so the width of 1024 stays and the height is grown (no downscaling)
-    assert ar.dimensions_for("16:9", 1024, 1024, 64, 1024, "one_dimension", True) == (1024, 1856)
-    assert ar.dimensions_for("4:3", 1024, 1024, 64, 1024, "one_dimension", True) == (1024, 1408)
+    assert ar.dimensions_for("16:9", 1024, 1024, 64, 1024, "one_dimension", True) == (
+        1024,
+        1856,
+    )
+    assert ar.dimensions_for("4:3", 1024, 1024, 64, 1024, "one_dimension", True) == (
+        1024,
+        1408,
+    )
 
 
 def test_portrait_swaps_the_aspect_ratio(ar):
-    assert ar.dimensions_for("16:9", 1024, 1024, 64, 1024, "offset", False) == (1344, 768)
-    assert ar.dimensions_for("16:9", 1024, 1024, 64, 1024, "offset", True) == (768, 1344)
+    assert ar.dimensions_for("16:9", 1024, 1024, 64, 1024, "offset", False) == (
+        1344,
+        768,
+    )
+    assert ar.dimensions_for("16:9", 1024, 1024, 64, 1024, "offset", True) == (
+        768,
+        1344,
+    )
 
 
 def test_offset_mode_keeps_the_average_resolution(ar):
     # 512x768 has an average of 640, so 16:9 must stay close to 640 * 2 / 2 = 640
-    width, height = ar.dimensions_for("16:9", 512, 768, 64, ar.average_from_dimensions(512, 768), "offset", False)
+    width, height = ar.dimensions_for(
+        "16:9", 512, 768, 64, ar.average_from_dimensions(512, 768), "offset", False
+    )
     assert (width, height) == (832, 512)
 
 
 def test_results_are_rounded_to_the_precision(ar):
     for precision in (8, 16, 32, 64, 128):
         for ratio in ("4:3", "16:9", "21:9"):
-            width, height = ar.dimensions_for(ratio, 1024, 1024, precision, 1024, "offset", False)
+            width, height = ar.dimensions_for(
+                ratio, 1024, 1024, precision, 1024, "offset", False
+            )
             assert width % precision == 0, (precision, ratio, width)
             assert height % precision == 0, (precision, ratio, height)
             assert width >= 64 and height >= 64
@@ -130,14 +155,47 @@ def test_dimensions_stay_within_the_slider_range(ar):
     for ratio in ("1:1", "4:3", "3:2", "8:5", "16:9", "21:9"):
         for average in (64, 128, 512, 1024, 2048, 4096):
             for portrait in (False, True):
-                width, height = ar.dimensions_for(ratio, average, average, 64, average, "offset", portrait)
+                width, height = ar.dimensions_for(
+                    ratio, average, average, 64, average, "offset", portrait
+                )
                 assert 64 <= width <= 4096, (ratio, average, width)
                 assert 64 <= height <= 4096, (ratio, average, height)
 
 
-def test_static_resolutions_are_square(ar):
+def test_static_resolutions(ar):
+    assert [label for _size, label in ar.DEFAULT_RESOLUTIONS] == [
+        "768",
+        "1024",
+        "1280",
+        "1536",
+        "2048",
+    ]
+
     for (width, height), label in ar.DEFAULT_RESOLUTIONS:
         assert width == height == int(label)
+
+
+def test_working_precision_enforces_multiples_of_64(ar):
+    # lowering "Resolution Step" must not produce dimensions that are not multiples of 64
+    for precision in (1, 8, 16, 32, 64):
+        assert ar.working_precision(precision) == 64
+    assert ar.working_precision(128) == 128
+    assert ar.working_precision(256) == 256
+    # a step that is not a multiple of 64 is rounded up to one
+    assert ar.working_precision(96) == 128
+
+
+@pytest.mark.parametrize("precision", [8, 16, 32, 64, 128, 256])
+def test_all_results_are_multiples_of_64(ar, precision):
+    """Every button result must be usable by the models (both dimensions divisible by 64)."""
+    for ratio in ("1:1", "4:3", "3:2", "8:5", "16:9", "21:9"):
+        for mode in ("offset", "one_dimension"):
+            for portrait in (False, True):
+                width, height = ar.dimensions_for(
+                    ratio, 1024, 768, precision, 900, mode, portrait
+                )
+                assert width % 64 == 0, (ratio, mode, precision, width)
+                assert height % 64 == 0, (ratio, mode, precision, height)
 
 
 def test_picker_is_registered_in_both_tabs():
@@ -148,7 +206,9 @@ def test_picker_is_registered_in_both_tabs():
     # both pickers must be created inside the "dimensions" category, otherwise the sliders
     # they drive do not exist yet
     dimensions_block = source[source.index('elif category == "dimensions"') :]
-    assert dimensions_block.index("AspectRatioPicker(") < dimensions_block.index('elif category == "cfg"')
+    assert dimensions_block.index("AspectRatioPicker(") < dimensions_block.index(
+        'elif category == "cfg"'
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -159,24 +219,25 @@ NODE = shutil.which("node")
 
 
 def _run_node(script: str):
-    result = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=120)
+    result = subprocess.run(
+        [NODE, "-e", script], capture_output=True, text=True, timeout=120
+    )
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)
 
 
-@pytest.mark.skipif(NODE is None, reason="Node.js is required to test the canvas JavaScript")
+@pytest.mark.skipif(
+    NODE is None, reason="Node.js is required to test the canvas JavaScript"
+)
 def test_deform_sample_points():
     script = f"""
     const m = require({json.dumps(str(CANVAS_JS))});
-    const offset = [3, 4];
-    const delta = [10, 0];
     const out = {{
-        clone: m.forgeDeformSamplePoint("clone", 40, 50, 40, 50, 1, 1, offset, delta),
-        move: m.forgeDeformSamplePoint("move", 40, 40, 40, 40, 1, 1, [0, 0], delta),
-        moveHalf: m.forgeDeformSamplePoint("move", 40, 40, 40, 40, 0.5, 1, [0, 0], delta),
-        moveWeak: m.forgeDeformSamplePoint("move", 40, 40, 40, 40, 1, 0.5, [0, 0], delta),
-        grow: m.forgeDeformSamplePoint("grow", 50, 40, 40, 40, 1, 1, [0, 0], [0, 0]),
-        shrink: m.forgeDeformSamplePoint("shrink", 50, 40, 40, 40, 1, 1, [0, 0], [0, 0]),
+        clone: m.forgeDeformSamplePoint("clone", 40, 50, 40, 50, 1, 1, [3, 4]),
+        grow: m.forgeDeformSamplePoint("grow", 50, 40, 40, 40, 1, 1, [0, 0]),
+        growSoft: m.forgeDeformSamplePoint("grow", 50, 40, 40, 40, 0.25, 1, [0, 0]),
+        shrink: m.forgeDeformSamplePoint("shrink", 50, 40, 40, 40, 1, 1, [0, 0]),
+        growWeak: m.forgeDeformSamplePoint("grow", 50, 40, 40, 40, 1, 0.5, [0, 0]),
         toolCount: m.DEFORM_TOOLS.length,
     }};
     console.log(JSON.stringify(out));
@@ -185,18 +246,46 @@ def test_deform_sample_points():
 
     # clone copies from the offset source
     assert out["clone"] == [37, 46]
-    # move pulls the pixels along the drag direction against the movement
-    assert out["move"] == [30, 40]
-    assert out["moveHalf"] == [35, 40]
-    # brush opacity scales the effect
-    assert out["moveWeak"] == [35, 40]
     # grow pushes the samples outwards (magnify), shrink pulls them inwards (pinch)
     assert out["grow"][0] < 50
     assert out["shrink"][0] > 50
+    # weaker dab weight / brush opacity -> smaller deformation
+    assert 50 > out["growSoft"][0] > out["grow"][0]
+    assert 50 > out["growWeak"][0] > out["grow"][0]
     assert out["toolCount"] == 4
 
 
-@pytest.mark.skipif(NODE is None, reason="Node.js is required to test the canvas JavaScript")
+@pytest.mark.skipif(
+    NODE is None, reason="Node.js is required to test the canvas JavaScript"
+)
+def test_move_displacement_accumulates():
+    """Distort Move must move the pixels with the cursor for the whole stroke (Krita behaviour)."""
+    script = f"""
+    const m = require({json.dumps(str(CANVAS_JS))});
+    // one dab of a hard brush (weight 1) at full opacity moves exactly with the cursor
+    const first = m.forgeMoveDisplacement(0, 12, 1, 1);
+    // the next dab of the same pixel continues from there instead of restarting
+    const second = m.forgeMoveDisplacement(first, 12, 1, 1);
+    // a soft brush edge only moves a fraction of the cursor per dab
+    const soft = m.forgeMoveDisplacement(0, 12, 0.25, 1);
+    const weak = m.forgeMoveDisplacement(0, 12, 1, 0.5);
+    // ten dabs of 10px are a 100px move, not a single 10px smear
+    let total = 0;
+    for (let i = 0; i < 10; i++) total = m.forgeMoveDisplacement(total, 10, 1, 1);
+    console.log(JSON.stringify({{first, second, soft, weak, total}}));
+    """
+    out = _run_node(script)
+
+    assert out["first"] == 12
+    assert out["second"] == 24
+    assert out["total"] == 100
+    assert out["soft"] == 3
+    assert out["weak"] == 6
+
+
+@pytest.mark.skipif(
+    NODE is None, reason="Node.js is required to test the canvas JavaScript"
+)
 def test_brush_falloff_and_strength():
     script = f"""
     const m = require({json.dumps(str(CANVAS_JS))});
@@ -233,7 +322,9 @@ def test_tools_are_only_enabled_for_the_inpaint_sketch_canvas():
 
 
 def test_toolbar_contains_the_new_tools_in_order():
-    html = (ROOT / "modules_forge" / "forge_canvas" / "canvas.html").read_text(encoding="utf-8")
+    html = (ROOT / "modules_forge" / "forge_canvas" / "canvas.html").read_text(
+        encoding="utf-8"
+    )
     toolbar_start = html.index('class="forge-tool-group"')
     toolbar = html[toolbar_start:]
 

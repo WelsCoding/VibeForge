@@ -37,7 +37,7 @@ const DEFORM_TOOLS = ["clone", "move", "grow", "shrink"];
 /**
  * Where a pixel under the brush is sampled from.
  *
- * @param {string} tool one of "clone" | "move" | "grow" | "shrink"
+ * @param {string} tool one of "clone" | "grow" | "shrink"
  * @param {number} px destination pixel (canvas space)
  * @param {number} py destination pixel (canvas space)
  * @param {number} centerX brush center (canvas space)
@@ -45,22 +45,71 @@ const DEFORM_TOOLS = ["clone", "move", "grow", "shrink"];
  * @param {number} weight 0..1 falloff weight at this pixel
  * @param {number} strength 0..1 brush opacity
  * @param {[number, number]} offset clone offset
- * @param {[number, number]} delta movement since the last dab (move tool only)
  * @returns {[number, number]} the source pixel
+ *
+ * The move tool is not handled here: it accumulates a displacement per pixel for the whole
+ * stroke, see ``forgeMoveDisplacement``.
  */
-function forgeDeformSamplePoint(tool, px, py, centerX, centerY, weight, strength, offset, delta) {
+function forgeDeformSamplePoint(tool, px, py, centerX, centerY, weight, strength, offset) {
     if (tool === "clone") {
         return [px - offset[0], py - offset[1]];
-    }
-
-    if (tool === "move") {
-        return [px - delta[0] * weight * strength, py - delta[1] * weight * strength];
     }
 
     // Krita's deform scale brush: grow uses a factor > 1, shrink a factor < 1
     const sign = tool === "grow" ? 1.0 : -1.0;
     const factor = 1.0 + sign * 0.25 * weight * strength;
     return [centerX + (px - centerX) / factor, centerY + (py - centerY) / factor];
+}
+
+/**
+ * Accumulated displacement of one pixel for the Distort Move tool.
+ *
+ * Every dab adds ``dabDelta * weight * strength`` to the displacement that the pixel already
+ * has, so a full strength brush drag moves the pixels exactly with the cursor, and the effects
+ * of a stroke add up instead of only smearing the sampled area once. Because the new
+ * displacement is read through the inverse of the old one, the result stays a bijective
+ * mapping: pixels are moved, not blurred.
+ *
+ * @param {number} accumulated current displacement of the pixel (canvas space)
+ * @param {number} dabDelta movement of the cursor during this dab
+ * @param {number} weight 0..1 falloff weight at this pixel
+ * @param {number} strength 0..1 brush opacity
+ * @returns {number} the new displacement
+ */
+function forgeMoveDisplacement(accumulated, dabDelta, weight, strength) {
+    return accumulated + dabDelta * weight * strength;
+}
+
+/**
+ * Writes the bilinearly interpolated snapshot pixel at (sourceX, sourceY) into ``target`` at
+ * ``targetIndex``. Distort Move samples this way, otherwise a moving edge produces jagged,
+ * aliased pixels. Returns ``false`` when the source pixel is outside of the canvas.
+ */
+function bilinearSample(data, baseWidth, baseHeight, sourceX, sourceY, target, targetIndex) {
+    if (sourceX < 0 || sourceY < 0 || sourceX > baseWidth - 1 || sourceY > baseHeight - 1) return false;
+
+    const x0 = Math.floor(sourceX);
+    const y0 = Math.floor(sourceY);
+    const x1 = Math.min(baseWidth - 1, x0 + 1);
+    const y1 = Math.min(baseHeight - 1, y0 + 1);
+    const fx = sourceX - x0;
+    const fy = sourceY - y0;
+
+    const index00 = (y0 * baseWidth + x0) * 4;
+    const index10 = (y0 * baseWidth + x1) * 4;
+    const index01 = (y1 * baseWidth + x0) * 4;
+    const index11 = (y1 * baseWidth + x1) * 4;
+
+    const w00 = (1 - fx) * (1 - fy);
+    const w10 = fx * (1 - fy);
+    const w01 = (1 - fx) * fy;
+    const w11 = fx * fy;
+
+    for (let channel = 0; channel < 4; channel++) {
+        target[targetIndex + channel] = Math.round(data[index00 + channel] * w00 + data[index10 + channel] * w10 + data[index01 + channel] * w01 + data[index11 + channel] * w11);
+    }
+
+    return true;
 }
 
 /** Falloff curve for the tools; brush softness (0..100) flattens it. */
@@ -75,7 +124,7 @@ function forgeBrushStrength(opacity) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-    module.exports = {forgeDeformSamplePoint, forgeBrushFalloff, forgeBrushStrength, DEFORM_TOOLS};
+    module.exports = {forgeDeformSamplePoint, forgeMoveDisplacement, forgeBrushFalloff, forgeBrushStrength, DEFORM_TOOLS};
 }
 
 
@@ -135,6 +184,7 @@ class ForgeCanvas {
         this.clone_stroke_counter = 0;
         this.deform_stroke_base = null;
         this.deform_last_point = null;
+        this.move_displacement = null;
         this.toolHintTimeout_ = null;
 
         this.history = [];
@@ -272,6 +322,13 @@ class ForgeCanvas {
             scribbleIndicator.style.display = "none";
             self.deform_stroke_base = null;
             self.deform_last_point = null;
+
+            if (self.move_displacement) {
+                // let the entries with the "outside" mark be written again by the next stroke
+                for (const entry of self.move_displacement.values()) delete entry.outside;
+                self.move_displacement = null;
+            }
+
             self.updateToolHint();
             self.saveState();
         }
@@ -629,6 +686,7 @@ class ForgeCanvas {
         this.drawing = false;
         this.deform_stroke_base = null;
         this.deform_last_point = null;
+        this.move_displacement = null;
 
         for (const [name, button] of Object.entries(this.toolButtons_ || {})) {
             button.classList.toggle("forge-tool-active", name === tool);
@@ -747,6 +805,12 @@ class ForgeCanvas {
         if (this.active_tool === "move" || this.active_tool === "grow" || this.active_tool === "shrink") {
             this.deform_stroke_base = this.captureStrokeBase();
             this.deform_last_point = point;
+
+            if (this.active_tool === "move") {
+                // one entry per touched canvas pixel: the accumulated displacement of the stroke,
+                // which keeps the pixels moving with the cursor instead of being resampled again
+                this.move_displacement = new Map();
+            }
         }
     }
 
@@ -795,11 +859,15 @@ class ForgeCanvas {
             return;
         }
 
+        // a little wider than the brush: pixels just outside of the last dab may be the only
+        // ones that cover the content a moved pixel now shows, so they are sampled as well
+        const aperture = radius + 2;
+
         const bounds = {
-            x0: Math.max(0, Math.floor(point.x - radius - 1)),
-            y0: Math.max(0, Math.floor(point.y - radius - 1)),
-            x1: Math.min(canvas.width, Math.ceil(point.x + radius + 1)),
-            y1: Math.min(canvas.height, Math.ceil(point.y + radius + 1)),
+            x0: Math.max(0, Math.floor(point.x - aperture)),
+            y0: Math.max(0, Math.floor(point.y - aperture)),
+            x1: Math.min(canvas.width, Math.ceil(point.x + aperture)),
+            y1: Math.min(canvas.height, Math.ceil(point.y + aperture)),
         };
 
         if (bounds.x1 <= bounds.x0 || bounds.y1 <= bounds.y0) return;
@@ -818,10 +886,19 @@ class ForgeCanvas {
             dy = point.y - this.deform_last_point.y;
         }
 
+        const isMove = tool === "move";
+        if (isMove && !this.move_displacement) this.move_displacement = new Map();
+        const displacement = isMove ? this.move_displacement : null;
+
         // collect the new pixel values for the area under the brush
         const overlay = ctx.createImageData(width, height);
         const overlayData = overlay.data;
-        const blend = Math.max(0.02, Math.min(1.0, 0.9 * Math.pow(strength, 0.5)));
+        // "touched" only counts the pixels that are written into the drawing layer
+        let touched = false;
+        // "filled" counts the pixels written by the clone/deform blending below
+        let filled = false;
+        // "moved" counts the pixels written by the Distort Move tool
+        let moved = false;
 
         for (let y = 0; y < height; y++) {
             for (let x = 0; x < width; x++) {
@@ -831,45 +908,85 @@ class ForgeCanvas {
                 const localY = py - point.y;
                 const distance = Math.sqrt(localX * localX + localY * localY) / radius;
 
-                if (distance > 1.0) continue;
+                // the move tool also picks up the pixels right outside of the brush so the
+                // content that is dragged into the brush has no seam at its leading edge
+                if (distance > 1.0 && !(isMove && distance <= 1.0 + 2.0 / radius)) continue;
 
                 // softness controls how quickly the effect fades towards the edge of the brush
-                const weight = forgeBrushFalloff(distance, this.scribbleSoftness);
-                if (weight <= 0.001) continue;
+                const weight = forgeBrushFalloff(Math.min(1.0, distance), this.scribbleSoftness);
+                if (weight <= 0.001 && !(isMove && distance > 1.0)) continue;
 
-                const [srcX, srcY] = forgeDeformSamplePoint(tool, px, py, point.x, point.y, weight, strength, offset, [dx, dy]);
-
-                if (Math.abs(srcX - px) < 0.01 && Math.abs(srcY - py) < 0.01) continue;
-
-                const sampleX = Math.round(srcX);
-                const sampleY = Math.round(srcY);
-
-                // samples outside of the canvas are treated as transparent
-                let sourceIndex = null;
-                if (sampleX >= 0 && sampleY >= 0 && sampleX < baseWidth && sampleY < baseHeight) {
-                    sourceIndex = (sampleY * baseWidth + sampleX) * 4;
-                }
-
-                // what the pixel looks like right now (image + drawing)
                 const currentIndex = (py * baseWidth + px) * 4;
                 const currentAlpha = composite[currentIndex + 3] / 255;
 
-                let sourceRed = 0;
-                let sourceGreen = 0;
-                let sourceBlue = 0;
-                let sourceAlpha = 0;
+                const outIndex = (y * width + x) * 4;
+                // Brush Opacity limits the strength of a single dab, exactly like the opacity of
+                // a Krita deform/clone dab: the edges of the brush fade out instead of leaving a
+                // hard ring where the content starts to move
+                const alpha = weight * strength;
 
-                if (sourceIndex !== null) {
+                let sourceRed;
+                let sourceGreen;
+                let sourceBlue;
+                let sourceAlpha;
+
+                const cell = y * width + x;
+
+                if (isMove) {
+                    const previous = displacement.get(cell);
+
+                    if (distance > 1.0) {
+                        // never paint outside of the brush: pixels moved by an earlier dab keep
+                        // showing their content and are written once, everything else is left alone
+                        if (!previous || previous.outside) continue;
+
+                        if (!bilinearSample(composite, baseWidth, baseHeight, previous.sourceX, previous.sourceY, overlayData, outIndex)) continue;
+
+                        previous.outside = true;
+                        moved = true;
+                        continue;
+                    }
+
+                    // Distort Move accumulates a displacement per pixel, so pixels that were
+                    // already moved keep sampling from their origin and the whole stroke adds up
+                    // instead of only smearing the sampled area once.
+
+                    // pixels that this stroke already moved keep moving with the cursor 1:1,
+                    // otherwise a soft brush edge would only move at a fraction of the drag and
+                    // leave visible stripes where the displacement changes between samples
+                    const accumulatedX = previous ? previous.dx + dx : forgeMoveDisplacement(0, dx, weight, strength);
+                    const accumulatedY = previous ? previous.dy + dy : forgeMoveDisplacement(0, dy, weight, strength);
+                    const sourceX = px - accumulatedX;
+                    const sourceY = py - accumulatedY;
+
+                    // the content that was under the brush replaces whatever the pixel shows, so
+                    // the result is a translation of the pixels instead of a translucent overlay
+                    if (bilinearSample(composite, baseWidth, baseHeight, sourceX, sourceY, overlayData, outIndex)) {
+                        displacement.set(cell, { dx: accumulatedX, dy: accumulatedY, sourceX, sourceY });
+                        moved = true;
+                    } else if (previous && bilinearSample(composite, baseWidth, baseHeight, previous.sourceX, previous.sourceY, overlayData, outIndex)) {
+                        // this pixel cannot be moved any further (it would leave the canvas):
+                        // keep what the previous dab produced
+                        moved = true;
+                    }
+
+                    continue;
+                } else {
+                    const [srcX, srcY] = forgeDeformSamplePoint(tool, px, py, point.x, point.y, weight, strength, offset);
+                    const sampleX = Math.round(srcX);
+                    const sampleY = Math.round(srcY);
+
+                    // samples outside of the canvas are treated as transparent
+                    if (sampleX < 0 || sampleY < 0 || sampleX >= baseWidth || sampleY >= baseHeight) continue;
+
+                    const sourceIndex = (sampleY * baseWidth + sampleX) * 4;
                     sourceRed = composite[sourceIndex] / 255;
                     sourceGreen = composite[sourceIndex + 1] / 255;
                     sourceBlue = composite[sourceIndex + 2] / 255;
                     sourceAlpha = composite[sourceIndex + 3] / 255;
                 }
 
-                const alpha = weight * blend;
                 const outAlpha = sourceAlpha * alpha + currentAlpha * (1.0 - alpha);
-
-                const outIndex = (y * width + x) * 4;
 
                 if (outAlpha <= 0.001) continue;
 
@@ -877,12 +994,19 @@ class ForgeCanvas {
                 const currentGreen = composite[currentIndex + 1] / 255;
                 const currentBlue = composite[currentIndex + 2] / 255;
 
-                overlayData[outIndex] = Math.round(Math.min(1.0, (sourceRed * sourceAlpha * alpha + currentRed * currentAlpha * (1.0 - alpha)) / outAlpha) * 255);
-                overlayData[outIndex + 1] = Math.round(Math.min(1.0, (sourceGreen * sourceAlpha * alpha + currentGreen * currentAlpha * (1.0 - alpha)) / outAlpha) * 255);
-                overlayData[outIndex + 2] = Math.round(Math.min(1.0, (sourceBlue * sourceAlpha * alpha + currentBlue * currentAlpha * (1.0 - alpha)) / outAlpha) * 255);
+                const sources = [sourceRed, sourceGreen, sourceBlue];
+                const currents = [currentRed, currentGreen, currentBlue];
+
+                for (let channel = 0; channel < 3; channel++) {
+                    const blended = (sources[channel] * sourceAlpha * alpha + currents[channel] * currentAlpha * (1.0 - alpha)) / outAlpha;
+                    overlayData[outIndex + channel] = Math.round(Math.min(1.0, blended) * 255);
+                }
                 overlayData[outIndex + 3] = Math.round(outAlpha * 255);
+                filled = true;
             }
         }
+
+        if (!touched && !filled && !moved) return;
 
         // write the touched pixels into the drawing layer (replacing the old ones)
         const existing = ctx.getImageData(bounds.x0, bounds.y0, width, height);
