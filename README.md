@@ -1,6 +1,7 @@
 <h1 align="center">Stable Diffusion WebUI Forge - Neo</h1>
-28.11.2026 Sync with upstream repo, MOSS prompt weight, keep ERNIE
-03.10.2026 Add native Krea2 Prompt Weight
+29.11.2026 Inpaint sketch canvas rework <br>
+28.11.2026 Sync with upstream repo, MOSS prompt weight, keep ERNIE <br>
+03.10.2026 Add native Krea2 Prompt Weight <br>
 
 
 <p align="center"><sup>
