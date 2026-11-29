@@ -258,6 +258,38 @@ def test_deform_sample_points():
 @pytest.mark.skipif(
     NODE is None, reason="Node.js is required to test the canvas JavaScript"
 )
+def test_deform_delta_accumulates():
+    """Grow/Shrink must move pixels instead of stacking a shifted copy of the layer per dab."""
+    script = f"""
+    const m = require({json.dumps(str(CANVAS_JS))});
+    const grow = m.forgeDeformDelta("grow", 40, 10, 0, 0, 1, 1);
+    const shrink = m.forgeDeformDelta("shrink", 40, 10, 0, 0, 1, 1);
+    const soft = m.forgeDeformDelta("grow", 40, 10, 0, 0, 0.5, 1);
+    const weak = m.forgeDeformDelta("grow", 40, 10, 0, 0, 1, 0.5);
+    const center = m.forgeDeformDelta("grow", 0, 0, 0, 0, 1, 1);
+    // one dab pushes the pixel outwards, a whole stroke keeps going
+    let total = 0;
+    for (let i = 0; i < 10; i++) total += m.forgeDeformDelta("grow", 40, 0, 0, 0, 1, 1)[0];
+    console.log(JSON.stringify({{grow, shrink, soft, weak, center, total}}));
+    """
+    out = _run_node(script)
+
+    # grow pushes away from the center, shrink pulls towards it
+    assert out["grow"][0] > 0
+    assert out["shrink"][0] < 0
+    assert out["grow"][1] != out["shrink"][1]
+    # the brush falloff weight and the brush opacity scale the deformation
+    assert 0 < out["soft"][0] < out["grow"][0]
+    assert 0 < out["weak"][0] < out["grow"][0]
+    # the brush center itself never moves
+    assert out["center"] == [0, 0]
+    # ten dabs are a real stroke, not a single nudge
+    assert out["total"] > out["grow"][0] * 5
+
+
+@pytest.mark.skipif(
+    NODE is None, reason="Node.js is required to test the canvas JavaScript"
+)
 def test_move_displacement_accumulates():
     """Distort Move must move the pixels with the cursor for the whole stroke (Krita behaviour)."""
     script = f"""

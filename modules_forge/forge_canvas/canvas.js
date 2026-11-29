@@ -35,7 +35,42 @@ const HISTORY_LIMIT = 16;
 const DEFORM_TOOLS = ["clone", "move", "grow", "shrink"];
 
 /**
- * Where a pixel under the brush is sampled from.
+ * How much a single Grow/Shrink dab scales the content around the brush center.
+ *
+ * The displacement of a dab is ``(pixel - center) * DEFORM_DAB_AMOUNT * weight * strength``.
+ * Because the stroke accumulates these displacements, the value is chosen so that a normal
+ * short stroke deforms about as far as a single dab used to, while holding or scrubbing the
+ * brush keeps deforming further, like the liquify brushes do.
+ */
+const DEFORM_DAB_AMOUNT = 0.05;
+
+/**
+ * How far one dab pushes a pixel of the Distort Grow/Shrink tools.
+ *
+ * This is the displacement vector of Krita's deform scale brush: the sample point of a dab is
+ * ``center + (pixel - center) / factor`` with a factor > 1 for grow and < 1 for shrink, so the
+ * pixel moves by ``(pixel - center) * (1 - 1 / factor)``. Returning the vector (instead of the
+ * sample point) lets the stroke accumulate it per pixel, exactly like the move tool, which is
+ * what keeps repeated dabs from stacking ghost copies of the content on top of each other.
+ *
+ * @param {string} tool "grow" | "shrink"
+ * @param {number} px destination pixel (canvas space)
+ * @param {number} py destination pixel (canvas space)
+ * @param {number} centerX brush center (canvas space)
+ * @param {number} centerY brush center (canvas space)
+ * @param {number} weight 0..1 falloff weight at this pixel
+ * @param {number} strength 0..1 brush opacity
+ * @returns {[number, number]} the displacement of this dab
+ */
+function forgeDeformDelta(tool, px, py, centerX, centerY, weight, strength) {
+    // grow pushes the content outwards, shrink pulls it inwards
+    const sign = tool === "grow" ? 1.0 : -1.0;
+    const scale = sign * DEFORM_DAB_AMOUNT * weight * strength;
+    return [(px - centerX) * scale, (py - centerY) * scale];
+}
+
+/**
+ * Where a pixel under the brush is sampled from for a single dab.
  *
  * @param {string} tool one of "clone" | "grow" | "shrink"
  * @param {number} px destination pixel (canvas space)
@@ -55,10 +90,8 @@ function forgeDeformSamplePoint(tool, px, py, centerX, centerY, weight, strength
         return [px - offset[0], py - offset[1]];
     }
 
-    // Krita's deform scale brush: grow uses a factor > 1, shrink a factor < 1
-    const sign = tool === "grow" ? 1.0 : -1.0;
-    const factor = 1.0 + sign * 0.25 * weight * strength;
-    return [centerX + (px - centerX) / factor, centerY + (py - centerY) / factor];
+    const [deltaX, deltaY] = forgeDeformDelta(tool, px, py, centerX, centerY, weight, strength);
+    return [px - deltaX, py - deltaY];
 }
 
 /**
@@ -124,7 +157,7 @@ function forgeBrushStrength(opacity) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-    module.exports = {forgeDeformSamplePoint, forgeMoveDisplacement, forgeBrushFalloff, forgeBrushStrength, DEFORM_TOOLS};
+    module.exports = {forgeDeformSamplePoint, forgeDeformDelta, forgeMoveDisplacement, forgeBrushFalloff, forgeBrushStrength, DEFORM_TOOLS};
 }
 
 
@@ -881,8 +914,11 @@ class ForgeCanvas {
         }
 
         const isMove = tool === "move";
-        if (isMove && !this.move_displacement) this.move_displacement = new Map();
-        const displacement = isMove ? this.move_displacement : null;
+        // Move, Grow and Shrink all move pixels instead of blending copies of them, so they use
+        // the same per-pixel displacement map and always sample the snapshot of the stroke start
+        const isDisplace = isMove || tool === "grow" || tool === "shrink";
+        if (isDisplace && !this.move_displacement) this.move_displacement = new Map();
+        const displacement = isDisplace ? this.move_displacement : null;
 
         // collect the new pixel values for the area under the brush
         const overlay = ctx.createImageData(width, height);
@@ -891,10 +927,10 @@ class ForgeCanvas {
         let touched = false;
         // "filled" counts the pixels written by the clone/deform blending below
         let filled = false;
-        // "moved" counts the pixels written by the Distort Move tool
+        // "moved" counts the pixels written by the displacement tools
         let moved = false;
-        // the Distort Move tool also has to write transparent pixels, see below
-        const writeMask = isMove ? new Uint8Array(width * height) : null;
+        // the displacement tools also have to write transparent pixels, see below
+        const writeMask = isDisplace ? new Uint8Array(width * height) : null;
 
         for (let y = 0; y < height; y++) {
             for (let x = 0; x < width; x++) {
@@ -929,14 +965,28 @@ class ForgeCanvas {
                 // brush-local index would point at a different pixel on every dab
                 const cell = py * baseWidth + px;
 
-                if (isMove) {
-                    // Distort Move works like the liquify/move brush of Krita: every dab adds a
-                    // displacement to the pixels under it and the result is always sampled from
-                    // the snapshot taken at the start of the stroke. Because the displacement
-                    // accumulates, a whole drag translates the content instead of smearing it.
+                if (isDisplace) {
+                    // Distort Move/Grow/Shrink work like the liquify brushes of Krita: every dab
+                    // adds a displacement to the pixels under it and the result is always sampled
+                    // from the snapshot taken at the start of the stroke. Accumulating the
+                    // displacement (instead of alpha blending a shifted copy of the layer) is what
+                    // keeps a long stroke from leaving halos: the content is moved, never stacked.
                     const previous = displacement.get(cell);
-                    const accumulatedX = forgeMoveDisplacement(previous ? previous.dx : 0, dx, weight, strength);
-                    const accumulatedY = forgeMoveDisplacement(previous ? previous.dy : 0, dy, weight, strength);
+
+                    const [dabX, dabY] = isMove
+                        ? [forgeMoveDisplacement(0, dx, weight, strength), forgeMoveDisplacement(0, dy, weight, strength)]
+                        : forgeDeformDelta(tool, px, py, point.x, point.y, weight, strength);
+
+                    let accumulatedX = (previous ? previous.dx : 0) + dabX;
+                    let accumulatedY = (previous ? previous.dy : 0) + dabY;
+
+                    // a pixel never samples further away than one brush radius, otherwise a long
+                    // stroke would drag content from arbitrarily far away into the brush
+                    const length = Math.sqrt(accumulatedX * accumulatedX + accumulatedY * accumulatedY);
+                    if (length > radius) {
+                        accumulatedX *= radius / length;
+                        accumulatedY *= radius / length;
+                    }
 
                     // the brush edge falls off to weight 0, so the moved content merges into the
                     // untouched surroundings without a hard seam
