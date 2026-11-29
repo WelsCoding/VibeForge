@@ -87,7 +87,10 @@
 }
 
 .forge-toolbar-box-a {
+    display: flex;
     flex-wrap: wrap;
+    align-items: center;
+    gap: 2px;
 }
 
 .forge-toolbar-box-b {
@@ -158,4 +161,110 @@
     width: 30%;
     height: 30%;
     transform: translate(-50%, -50%);
+}
+
+/* Tool selection (Clone / Distort / Brush) */
+
+.forge-tool-group {
+    display: inline-flex;
+    vertical-align: middle;
+    align-items: center;
+    gap: 2px;
+    margin-left: 8px;
+    padding-left: 8px;
+    border-left: 1px solid rgba(255, 255, 255, 0.25);
+}
+
+.forge-toolbar .forge-tool-btn,
+.forge-toolbar-static .forge-tool-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 24px;
+    padding: 2px;
+    background-color: #4a4a4a;
+    color: white;
+    border-radius: 2px;
+    opacity: 0.75;
+}
+
+.forge-toolbar .forge-tool-btn:hover,
+.forge-toolbar-static .forge-tool-btn:hover {
+    background-color: #666666;
+    opacity: 1;
+}
+
+.forge-toolbar .forge-tool-btn.forge-tool-active,
+.forge-toolbar-static .forge-tool-btn.forge-tool-active {
+    background-color: #2f74d0;
+    opacity: 1;
+    box-shadow: 0 0 0 1px #9ec3ff inset;
+}
+
+.forge-tool-btn svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+    pointer-events: none;
+}
+
+.forge-clone-source-indicator {
+    position: absolute;
+    left: 0;
+    top: 0;
+    border-radius: 50%;
+    border: 1px dashed #ffffff;
+    outline: 1px dashed rgba(0, 0, 0, 0.6);
+    pointer-events: none;
+    z-index: 5;
+    opacity: 0.9;
+}
+
+.forge-clone-source-cross {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 9px;
+    height: 9px;
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+}
+
+.forge-clone-source-cross::before,
+.forge-clone-source-cross::after {
+    content: "";
+    position: absolute;
+    background: #ffffff;
+    box-shadow: 0 0 1px rgba(0, 0, 0, 0.9);
+}
+
+.forge-clone-source-cross::before {
+    left: 0;
+    top: 4px;
+    width: 9px;
+    height: 1px;
+}
+
+.forge-clone-source-cross::after {
+    top: 0;
+    left: 4px;
+    width: 1px;
+    height: 9px;
+}
+
+.forge-tool-hint {
+    position: absolute;
+    bottom: 8px;
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 3px 10px;
+    border-radius: 4px;
+    background: rgba(47, 47, 47, 0.85);
+    color: white !important;
+    font-size: 12px;
+    line-height: 1.4;
+    pointer-events: none;
+    z-index: 12;
+    white-space: nowrap;
 }

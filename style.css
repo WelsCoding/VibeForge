@@ -1862,3 +1862,95 @@ div.xyz_entries button.secondary {
 #swap_axes button {
     border-radius: 8px;
 }
+
+/* aspect ratio / resolution picker */
+
+div#txt2img_ar_container,
+div#img2img_ar_container {
+    display: flex;
+    flex-direction: column;
+    flex-wrap: nowrap !important;
+    gap: 3px;
+    margin-top: 2px;
+    min-width: 25em;
+}
+
+div#txt2img_ar_row_tools,
+div#txt2img_ar_row_aspect_ratio,
+div#txt2img_ar_row_resolutions,
+div#img2img_ar_row_tools,
+div#img2img_ar_row_aspect_ratio,
+div#img2img_ar_row_resolutions {
+    flex-wrap: nowrap !important;
+    gap: 4px;
+    align-items: center;
+}
+
+div#txt2img_ar_row_aspect_ratio button,
+div#txt2img_ar_row_resolutions button,
+div#img2img_ar_row_aspect_ratio button,
+div#img2img_ar_row_resolutions button {
+    flex: 1 1 0;
+    min-width: 2.6em !important;
+    max-width: unset;
+    height: 1.9em;
+    padding: 0 2px;
+    align-self: center;
+    font-size: 0.78em;
+    font-weight: 400;
+    line-height: 1;
+}
+
+div#txt2img_ar_row_tools button,
+div#img2img_ar_row_tools button {
+    flex: 0 0 auto;
+    min-width: 2.1em !important;
+    max-width: 4.2em;
+    height: 1.9em;
+    padding: 0 3px;
+    align-self: center;
+    font-size: 0.8em;
+    white-space: nowrap;
+    overflow: hidden;
+}
+
+/* the mode button carries a word, so it needs more room than the icon buttons */
+div[id$="_ar_row_tools"] button#txt2img_ar_mode,
+div[id$="_ar_row_tools"] button#img2img_ar_mode {
+    min-width: 3.8em !important;
+}
+
+div#txt2img_ar_row_tools div#txt2img_ar_average,
+div#img2img_ar_row_tools div#img2img_ar_average {
+    flex: 1 1 auto;
+    min-width: 9em;
+    margin-left: auto;
+    margin-bottom: 0;
+}
+
+div#txt2img_ar_row_tools div#txt2img_ar_average label span,
+div#img2img_ar_row_tools div#img2img_ar_average label span {
+    font-size: 0.7em;
+    white-space: nowrap;
+}
+
+div#txt2img_ar_row_tools div#txt2img_ar_average input,
+div#img2img_ar_row_tools div#img2img_ar_average input {
+    font-size: 0.8em;
+    padding: 2px 6px;
+}
+
+div#txt2img_ar_panel,
+div#img2img_ar_panel {
+    border: 1px solid var(--block-border-color);
+    border-radius: 4px;
+    padding: 6px;
+    margin-top: 2px;
+}
+
+div#txt2img_ar_panel p,
+div#img2img_ar_panel p {
+    margin: 0;
+    font-size: 0.75em;
+    line-height: 1.4;
+}
