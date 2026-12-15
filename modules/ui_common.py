@@ -208,6 +208,20 @@ def create_output_panel(tabname, outdir, toprow=None):
                 if tabname == "txt2img":
                     res.button_upscale = ToolButton("✨", elem_id=f"{tabname}_upscale", tooltip="Create an upscaled version of the current image using hires fix settings.")
 
+            if tabname in ("txt2img", "img2img"):
+                from modules.workspace import quick_save
+
+                workspace_folder = gr.Textbox(visible=False)
+                workspace_index = gr.Number(value=-1, visible=False, precision=0)
+                workspace_save = gr.Button(visible=False, elem_id=f"{tabname}_workspace_save")
+                workspace_save.click(
+                    fn=quick_save,
+                    _js="workspaceQuickSaveArgs",
+                    inputs=[res.gallery, workspace_folder, workspace_index],
+                    outputs=[],
+                    show_progress=False,
+                )
+
             open_folder_button.click(
                 fn=lambda images, index: open_folder(shared.opts.outdir_samples or outdir, images, index),
                 _js="(y, w) => [y, selected_gallery_index()]",

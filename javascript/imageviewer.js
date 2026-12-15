@@ -71,17 +71,27 @@ function modalImageSwitch(offset) {
     }
 }
 
+// Snapshot the displayed image, not merely a possibly stale gallery selection.
+function workspaceQuickSaveArgs(gallery) {
+    const folder = gradioApp().querySelector("#workspace_folder textarea, #workspace_folder input")?.value || "";
+    const image = gradioApp().getElementById("modalImage");
+    const selected = selected_gallery_button();
+    const matches = selected?.querySelector("img")?.src === image?.src;
+    return [gallery, folder, matches ? selected_gallery_index() : -1];
+}
+
 function saveImage() {
-    const tabTxt2Img = gradioApp().getElementById("tab_txt2img");
-    const tabImg2Img = gradioApp().getElementById("tab_img2img");
-    const saveTxt2Img = "save_txt2img";
-    const saveImg2Img = "save_img2img";
-    if (tabTxt2Img.style.display != "none") {
-        gradioApp().getElementById(saveTxt2Img).click();
-    } else if (tabImg2Img.style.display != "none") {
-        gradioApp().getElementById(saveImg2Img).click();
-    } else {
-        console.error("missing implementation for saving modal of this type");
+    const modal = gradioApp().getElementById("lightboxModal");
+    if (!modal || modal.style.display === "none") return;
+    const folder = gradioApp().querySelector("#workspace_folder textarea, #workspace_folder input")?.value.trim();
+    if (!folder) {
+        console.warn("Workspace quick-save skipped: no workspace folder selected.");
+    }
+    for (const tab of ["txt2img", "img2img"]) {
+        if (gradioApp().getElementById(`tab_${tab}`).style.display !== "none") {
+            gradioApp().getElementById(`${tab}_workspace_save`).click();
+            return;
+        }
     }
 }
 
@@ -103,6 +113,10 @@ function modalPrevImage(event) {
 function modalKeyHandler(event) {
     switch (event.key) {
         case "s":
+        case "S":
+            if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) return;
+            event.preventDefault();
+            event.stopPropagation();
             saveImage();
             break;
         case "ArrowLeft":
@@ -224,7 +238,7 @@ document.addEventListener("DOMContentLoaded", function () {
     modalSave.id = "modal_save";
     modalSave.innerHTML = "&#x1F5AB;";
     modalSave.addEventListener("click", modalSaveImage, true);
-    modalSave.title = "Save Image(s)";
+    modalSave.title = "Quick-save current image to workspace (S)";
     modalControls.appendChild(modalSave);
 
     const modalToggleLivePreview = document.createElement("span");
