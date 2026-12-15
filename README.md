@@ -1,4 +1,5 @@
 <h1 align="center">Stable Diffusion WebUI Forge - Neo</h1>
+15.12.2026 KROMOSS artist embedding support + workspace folder added + quick-save feature in preview mode <br>
 29.11.2026 Inpaint sketch canvas rework <br>
 28.11.2026 Sync with upstream repo, MOSS prompt weight, keep ERNIE <br>
 03.10.2026 Add native Krea2 Prompt Weight <br>
