@@ -147,7 +147,7 @@ class SdConditioning(list):
     Can also specify width and height of created image - SDXL needs it.
     """
 
-    def __init__(self, prompts, is_negative_prompt=False, width=None, height=None, copy_from=None, distilled_cfg_scale=None):
+    def __init__(self, prompts, is_negative_prompt=False, width=None, height=None, copy_from=None, distilled_cfg_scale=None, moss_artist_embeddings=None):
         super().__init__()
         self.extend(prompts)
 
@@ -158,6 +158,9 @@ class SdConditioning(list):
         self.width = width or getattr(copy_from, "width", None)
         self.height = height or getattr(copy_from, "height", None)
         self.distilled_cfg_scale = distilled_cfg_scale or getattr(copy_from, "distilled_cfg_scale", None)
+        # Optional, engine-scoped conditioning extension payload. It is copied
+        # through schedule/AND flattening and consumed only by MOSS-Image.
+        self.moss_artist_embeddings = moss_artist_embeddings if moss_artist_embeddings is not None else getattr(copy_from, "moss_artist_embeddings", None)
 
 
 def get_learned_conditioning(model, prompts: SdConditioning | list[str], steps: int, hires_steps: int = None):

@@ -14,7 +14,6 @@ from backend.patcher.clip import CLIP
 from backend.patcher.unet import UnetPatcher
 from backend.patcher.vae import VAE
 from backend.text_processing.moss_image_engine import Qwen359BEngine
-from backend.text_processing.prompt_conditioning import HAS_ATTENTION_BIAS, PROMPT_WEIGHT_ENGINE, TOKEN_WEIGHTS, has_attention_bias
 from modules.shared import opts
 
 REFERENCE_METHODS = {
@@ -88,14 +87,18 @@ class MOSSImage(ForgeDiffusionEngine):
         apply_prompt_weights = not getattr(prompt, "is_negative_prompt", False)
         cond = self.text_processing_engine_qwen(prompt, images=images or [], apply_prompt_weights=apply_prompt_weights)
 
-        if not isinstance(cond, dict):
-            return cond
+        # The built-in Kromoss extension attaches a serializable request only to
+        # positive SdConditioning instances for this concrete engine. Its prefix
+        # is in Qwen3.5 hidden space and merges with (never replaces) the native
+        # MOSS token-weight rows above. No other diffusion engine reads this
+        # attribute, and other architectures never import or execute it.
+        artist_prompt = getattr(prompt, "moss_artist_embeddings", None)
+        if apply_prompt_weights and artist_prompt is not None:
+            return artist_prompt.apply(cond)
 
-        # ``modules.prompt_parser.get_learned_conditioning`` consumes the result
-        # per prompt schedule step, so every value here must be a *list* with one
-        # entry per item in the batch, not a single scalar/tensor. The engine
-        # already emits them item-wise; reducing them to scalars breaks the
-        # batch split with "'bool' object is not subscriptable".
+        # ``modules.prompt_parser.get_learned_conditioning`` consumes dict results
+        # per prompt schedule step, so every value must remain a list with one
+        # entry per batch item (including artist-extended token-weight rows).
         return cond
 
     @torch.inference_mode()
