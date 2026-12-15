@@ -516,3 +516,18 @@ Buy me a <a href="https://ko-fi.com/Haoming">Coffee</a> ☕~
 <a href="https://paypal.me/hmgamingdonation">PayPal</a> me 💳~
 </i></sub>
 </p>
+
+### Workspace quick-saves
+
+Enter a server-side folder path in **Workspace folder** at the upper right of
+Quicksettings. Missing folders are created on blur/Enter or on the first save;
+relative paths are relative to the WebUI process's working directory, and `~`
+is supported. Leave the field blank to disable quick-saves (attempts log a warning).
+
+In the full-screen generated-image preview, click the floppy disk or press **S**
+to save only the currently viewed image. Arrow-key batch navigation is unchanged.
+Quick-saves are lossless PNGs named `1.png`, `2.png`, etc., continuing above the
+largest numeric filename stem already in the folder, regardless of extension.
+Existing files are never overwritten. Available PNG text metadata is retained.
+The workspace selection is per browser UI session, not a generation setting.
+Normal output writing and save buttons outside the preview are unchanged.

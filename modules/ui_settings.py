@@ -301,6 +301,11 @@ class UiSettings:
                 for _i, k, _item in sorted(self.quicksettings_list, key=lambda x: self.quicksettings_names.get(x[1], x[0])):
                     component = create_setting_component(k, is_quicksettings=True)
                     self.component_dict[k] = component
+                from modules.workspace import prepare_workspace
+
+                workspace = gr.Textbox(label="Workspace folder", placeholder="Quick-save folder (optional)", elem_id="workspace_folder", scale=2)
+                workspace.blur(fn=prepare_workspace, inputs=[workspace], outputs=[], show_progress=False)
+                workspace.submit(fn=prepare_workspace, inputs=[workspace], outputs=[], show_progress=False)
         return quicksettings_row
 
     def add_functionality(self, demo):

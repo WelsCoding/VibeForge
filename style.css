@@ -1954,3 +1954,10 @@ div#img2img_ar_panel p {
     font-size: 0.75em;
     line-height: 1.4;
 }
+
+/* Keep the workspace selector at the right of the model quicksettings row. */
+#quicksettings > #workspace_folder {
+    flex: 1 1 20rem;
+    width: auto;
+    margin-left: auto;
+}
