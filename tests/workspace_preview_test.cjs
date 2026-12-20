@@ -13,12 +13,24 @@ const elements = {
     txt2img_workspace_save: {click() {clicked.push(context.workspaceQuickSaveArgs(['red', 'blue']));}},
     img2img_workspace_save: {click() {clicked.push('img2img');}},
 };
-const folder = {value: '/workspace'};
+const folderListeners = {};
+const folder = {
+    value: '/workspace',
+    addEventListener(name, fn) { folderListeners[name] = fn; },
+    dispatchEvent() { folderListeners.input?.(); },
+};
+const storedValues = new Map();
+const afterUpdateCallbacks = [];
 const buttons = images.map((img, i) => ({children: [img], querySelector: () => img, click() {index = i;}}));
 const context = {
     console, setTimeout: fn => fn(),
     document: {addEventListener() {}},
-    onAfterUiUpdate() {},
+    Event: class {},
+    localStorage: {
+        getItem: key => storedValues.get(key) ?? null,
+        setItem: (key, value) => storedValues.set(key, value),
+    },
+    onAfterUiUpdate(callback) { afterUpdateCallbacks.push(callback); },
     gradioApp: () => ({getElementById: id => elements[id], querySelector: () => folder}),
     selected_gallery_button: () => buttons[index],
     selected_gallery_index: () => index,
@@ -47,4 +59,27 @@ assert.equal(clicked.length, count);
 elements.lightboxModal.style.display = 'none';
 context.saveImage();
 assert.equal(clicked.length, count);
-console.log('Preview navigation, save icon, S shortcut, stale/live preview guard: passed');
+
+// The workspace path is saved as typed and restored into a fresh UI instance.
+afterUpdateCallbacks[0]();
+folderListeners.input();
+assert.equal(storedValues.get('forge_workspace_folder'), '/workspace');
+const restoredInput = {
+    value: '',
+    addEventListener(name, fn) { this[`on${name}`] = fn; },
+    dispatchEvent() { this.oninput?.(); },
+};
+const restoredCallbacks = [];
+const restoredContext = {
+    console,
+    document: {addEventListener() {}},
+    Event: class {},
+    localStorage: context.localStorage,
+    onAfterUiUpdate(callback) { restoredCallbacks.push(callback); },
+    gradioApp: () => ({querySelector: () => restoredInput}),
+};
+vm.createContext(restoredContext);
+vm.runInContext(fs.readFileSync('javascript/imageviewer.js', 'utf8'), restoredContext);
+restoredCallbacks[0]();
+assert.equal(restoredInput.value, '/workspace');
+console.log('Preview navigation, quick-save, and workspace path persistence: passed');

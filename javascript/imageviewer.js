@@ -71,6 +71,40 @@ function modalImageSwitch(offset) {
     }
 }
 
+// Keep the workspace path in this browser so it survives WebUI restarts.
+const workspaceFolderStorageKey = "forge_workspace_folder";
+let workspaceFolderInput = null;
+
+function persistWorkspaceFolder() {
+    const input = gradioApp().querySelector("#workspace_folder textarea, #workspace_folder input");
+    if (!input || input === workspaceFolderInput) return;
+
+    workspaceFolderInput = input;
+    const saveFolder = () => {
+        try {
+            localStorage.setItem(workspaceFolderStorageKey, input.value);
+        } catch (e) {
+            console.warn(`Failed to save workspace folder: ${e}`);
+        }
+    };
+    input.addEventListener("input", saveFolder);
+    input.addEventListener("change", saveFolder);
+
+    try {
+        const savedFolder = localStorage.getItem(workspaceFolderStorageKey);
+        if (savedFolder && !input.value.trim()) {
+            const valueSetter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value")?.set;
+            if (valueSetter) valueSetter.call(input, savedFolder);
+            else input.value = savedFolder;
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+    } catch (e) {
+        console.warn(`Failed to restore workspace folder: ${e}`);
+    }
+}
+
+onAfterUiUpdate(persistWorkspaceFolder);
+
 // Snapshot the displayed image, not merely a possibly stale gallery selection.
 function workspaceQuickSaveArgs(gallery) {
     const folder = gradioApp().querySelector("#workspace_folder textarea, #workspace_folder input")?.value || "";
