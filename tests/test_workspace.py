@@ -4,11 +4,12 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import shutil
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
 
-from modules.workspace import prepare_workspace, quick_save
+from modules.workspace import prepare_workspace, quick_save, save_workspace_folder
 
 
 def gallery():
@@ -38,6 +39,27 @@ def test_blank_invalid_and_create(tmp_path, caplog):
     prepare_workspace(str(folder))
     quick_save(gallery(), str(folder), 0)
     assert (folder / "1.png").is_file()
+
+
+def test_workspace_folder_is_saved_in_webui_settings(tmp_path, monkeypatch):
+    saved = {}
+
+    class FakeOptions:
+        def set(self, key, value):
+            saved[key] = value
+            return True
+
+        def save(self, filename):
+            saved["filename"] = filename
+
+    fake_shared = SimpleNamespace(opts=FakeOptions(), config_filename="ui-config.json")
+    monkeypatch.setattr("modules.shared", fake_shared, raising=False)
+
+    folder = tmp_path / "persistent workspace"
+    save_workspace_folder(f"  {folder}  ")
+
+    assert saved == {"workspace_folder": str(folder), "filename": "ui-config.json"}
+    assert folder.is_dir()
 
 
 def test_concurrent_saves_never_overwrite(tmp_path):
