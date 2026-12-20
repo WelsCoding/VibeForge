@@ -587,6 +587,7 @@ options_templates.update(
     options_section(
         (None, "Hidden Options"),
         {
+            "workspace_folder": OptionInfo("", "Workspace folder"),
             "disabled_extensions": OptionInfo([], "Disable these extensions"),
             "disable_all_extensions": OptionInfo("none", "Disable all extensions", gr.Radio, {"choices": ("none", "extra", "all")}),
             "restore_config_state_file": OptionInfo("", 'Config state file to restore from, under "config-states/" folder'),

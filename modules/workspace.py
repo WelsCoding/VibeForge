@@ -13,6 +13,17 @@ def prepare_workspace(folder):
         Path(folder).expanduser().mkdir(parents=True, exist_ok=True)
 
 
+def save_workspace_folder(folder):
+    """Create the selected folder and persist its path in WebUI settings."""
+    folder = str(folder or "").strip()
+    prepare_workspace(folder)
+
+    from modules import shared
+
+    if shared.opts.set("workspace_folder", folder):
+        shared.opts.save(shared.config_filename)
+
+
 def quick_save(gallery, folder, index):
     if not folder.strip():
         logger.warning("Workspace quick-save skipped: no workspace folder selected.")
