@@ -805,6 +805,7 @@ def create_ui():
             ]
             parameters_copypaste.add_paste_fields("img2img", init_img.background, img2img_paste_fields, override_settings)
             parameters_copypaste.add_paste_fields("inpaint", init_img_with_mask.background, img2img_paste_fields, override_settings)
+            parameters_copypaste.add_paste_fields("inpaint_sketch", inpaint_color_sketch.background, img2img_paste_fields, override_settings, foreground=inpaint_color_sketch.foreground)
             parameters_copypaste.register_paste_params_button(
                 parameters_copypaste.ParamBinding(
                     paste_button=toprow.paste,

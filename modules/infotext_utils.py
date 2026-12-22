@@ -133,14 +133,14 @@ def image_from_url_text(filedata) -> Image.Image:
     return None
 
 
-def add_paste_fields(tabname: str, init_img: gr.Image, fields: list[gr.components.Component], override_settings_component: gr.Dropdown = None):
+def add_paste_fields(tabname: str, init_img: gr.Image, fields: list[gr.components.Component], override_settings_component: gr.Dropdown = None, *, foreground: gr.components.Component = None):
 
     if fields:
         for i in range(len(fields)):
             if not isinstance(fields[i], PasteField):
                 fields[i] = PasteField(*fields[i])
 
-    paste_fields[tabname] = {"init_img": init_img, "fields": fields, "override_settings_component": override_settings_component}
+    paste_fields[tabname] = {"init_img": init_img, "fields": fields, "override_settings_component": override_settings_component, "foreground": foreground}
 
     # backwards compatibility for existing extensions
     import modules.ui
@@ -162,6 +162,7 @@ def register_paste_params_button(binding: ParamBinding):
 def _connect_paste_params_buttons(binding: ParamBinding):
     fields: list[PasteField] = paste_fields[binding.tabname]["fields"]
     dest_image: gr.Image = paste_fields[binding.tabname]["init_img"]
+    dest_foreground: gr.components.Component = paste_fields[binding.tabname].get("foreground")
     override_settings: gr.Dropdown = binding.override_settings_component or paste_fields[binding.tabname]["override_settings_component"]
 
     dest_width: gr.Slider = next(iter([field for field, name in fields if name == "Size-1"] if fields else []), None)
@@ -177,10 +178,15 @@ def _connect_paste_params_buttons(binding: ParamBinding):
             func = send_image_and_dimensions if need_dimensions else lambda x: x
             jsfunc = None
 
+        outputs = [dest_image, dest_width, dest_height] if need_dimensions else [dest_image]
+
+        if dest_foreground is not None:  # sketch canvas: wipe old strokes too; like "inpaint", leave Width/Height alone
+            func, outputs = send_image_to_clean_canvas, [dest_image, dest_foreground]
+
         binding.paste_button.click(
             fn=func,
             inputs=[binding.source_image_component],
-            outputs=[dest_image, dest_width, dest_height] if need_dimensions else [dest_image],
+            outputs=outputs,
             show_progress=False,
             js=jsfunc,
         )
@@ -263,6 +269,14 @@ def send_image_and_dimensions(x) -> tuple[Image.Image, int, int]:
         h = gr.skip()
 
     return img, w, h
+
+
+def send_image_to_clean_canvas(x) -> tuple[Image.Image | None, None]:
+    """Values for a ForgeCanvas (background, foreground): the sent image and an empty paint layer"""
+    # Both have to be real values. gr.skip() or gr.update() would make gradio rebuild the canvas component
+    # with its default numpy=True, which breaks every later image sent to it in the same session.
+    img = x if isinstance(x, Image.Image) else image_from_url_text(x)
+    return img, None
 
 
 def restore_old_hires_fix_params(res: dict):
