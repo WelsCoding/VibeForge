@@ -34,6 +34,12 @@ def get_font(fontsize: int):
     return ImageFont.truetype(roboto_ttf_file, fontsize)
 
 
+def mark_auxiliary(image):
+    """Mark an image (grid, mask, placeholder, ...) as not being a generated image itself, so that the preview counter skips it."""
+    image.gallery_auxiliary = True
+    return image
+
+
 def image_grid(imgs, batch_size=1, rows=None):
     if rows is None:
         if opts.n_rows > 0:
@@ -64,7 +70,7 @@ def image_grid(imgs, batch_size=1, rows=None):
         w_offset, h_offset = 0 if img_w == w else (w - img_w) // 2, 0 if img_h == h else (h - img_h) // 2
         grid.paste(img, box=(i % params.cols * w + w_offset, i // params.cols * h + h_offset))
 
-    return grid
+    return mark_auxiliary(grid)
 
 
 class Grid(namedtuple("_Grid", ["tiles", "tile_w", "tile_h", "image_w", "image_h", "overlap"])):
@@ -238,7 +244,7 @@ def draw_grid_annotations(im, width, height, hor_texts, ver_texts, margin=0):
 
         draw_texts(d, x, y, ver_texts[row], fnt, fontsize)
 
-    return result
+    return mark_auxiliary(result)
 
 
 def draw_prompt_matrix(im, width, height, all_prompts, margin=0):

@@ -597,6 +597,14 @@ class Processed:
 
         return json.dumps(obj, default=lambda o: None)
 
+    def gallery_js(self):
+        """generation info for the UI; `gallery_generated` tells for each gallery item whether it is a generated image, rather than a grid, mask, detected map, etc."""
+        obj = json.loads(self.js())
+        obj["gallery_generated"] = [not getattr(image, "gallery_auxiliary", False) for image in self.images]
+        # extra images are ControlNet detected maps, unless explicitly marked otherwise
+        obj["gallery_generated"] += [not getattr(image, "gallery_auxiliary", True) for image in self.extra_images]
+        return json.dumps(obj)
+
     def infotext(self, p: StableDiffusionProcessing, index):
         return create_infotext(p, self.all_prompts, self.all_seeds, self.all_subseeds, comments=[], position_in_batch=index % self.batch_size, iteration=index // self.batch_size)
 
@@ -861,6 +869,9 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
         _is_video: bool = _times > 1
         if _is_video:
             p.do_not_save_grid = True
+    elif hasattr(p, "is_xyz_pass"):
+        # one image per cell; checked here as the model can differ between cells, and Wan uses the batch size as the number of frames
+        p.batch_size = 1
 
     if args.dynamic_args.pid and isinstance(p, StableDiffusionProcessingTxt2Img):
         raise RuntimeError("PiD does not support txt2img")
@@ -1114,14 +1125,14 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
                         if save_samples and opts.save_mask:
                             images.save_image(image_mask, p.outpath_samples, "", p.seeds[i], p.prompts[i], opts.samples_format, info=infotext(i), p=p, suffix="-mask")
                         if opts.return_mask:
-                            output_images.append(image_mask)
+                            output_images.append(images.mark_auxiliary(image_mask))
 
                     if opts.return_mask_composite or opts.save_mask_composite:
                         image_mask_composite = Image.composite(original_denoised_image.convert("RGBA").convert("RGBa"), Image.new("RGBa", image.size), images.resize_image(2, mask_for_overlay, image.width, image.height).convert("L")).convert("RGBA")
                         if save_samples and opts.save_mask_composite:
                             images.save_image(image_mask_composite, p.outpath_samples, "", p.seeds[i], p.prompts[i], opts.samples_format, info=infotext(i), p=p, suffix="-mask-composite")
                         if opts.return_mask_composite:
-                            output_images.append(image_mask_composite)
+                            output_images.append(images.mark_auxiliary(image_mask_composite))
 
             if _is_video:
                 video_path = images.save_video(p, frames, info=infotext(use_main_prompt=True))
@@ -1143,7 +1154,8 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
 
         index_of_first_image = 0
         unwanted_grid_because_of_img_count = len(output_images) < 2 and opts.grid_only_if_multiple
-        if (opts.return_grid or opts.grid_save) and not p.do_not_save_grid and not unwanted_grid_because_of_img_count:
+        # scripts create their grids on their own
+        if (opts.return_grid or opts.grid_save) and not p.do_not_save_grid and not unwanted_grid_because_of_img_count and not opts.grid_only_scripts:
             grid = images.image_grid(output_images, p.batch_size)
 
             if opts.return_grid:

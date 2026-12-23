@@ -111,11 +111,14 @@ def txt2img_upscale_function(id_task: str, request: gr.Request, gallery, gallery
     insert = getattr(shared.opts, "hires_button_gallery_insert", False)
     new_gallery = []
     new_infotexts = []
+    generated = geninfo.get("gallery_generated") or []
+    new_generated = []
 
     for i, image in enumerate(gallery):
         if insert or i != gallery_index:
             image[0].already_saved_as = image[0].filename.rsplit("?", 1)[0]
             new_gallery.append(image)
+            new_generated.append(generated[i] if i < len(generated) else True)
             if i >= len(geninfo["infotexts"]):  # e.g. ControlNet Detected Map
                 new_infotexts.append(None)
             else:
@@ -123,8 +126,10 @@ def txt2img_upscale_function(id_task: str, request: gr.Request, gallery, gallery
         if i == gallery_index:
             new_gallery.extend(processed.images)
             new_infotexts.extend(processed.infotexts)
+            new_generated.extend(not getattr(x, "gallery_auxiliary", False) for x in processed.images)
 
     geninfo["infotexts"] = new_infotexts
+    geninfo["gallery_generated"] = new_generated
 
     return gr.update(value=new_gallery, selected_index=gallery_index), json.dumps(geninfo), plaintext_to_html(processed.infotexts[0]), plaintext_to_html(processed.comments, classname="comments")
 
@@ -154,7 +159,7 @@ def txt2img_function(id_task: str, request: gr.Request, *args):
         gallery_arg = gr.update(value=None, visible=False)
         video_arg = gr.update(value=processed.video_path, visible=True)
 
-    return gallery_arg, video_arg, generation_info_js, plaintext_to_html(processed.info), plaintext_to_html(processed.comments, classname="comments")
+    return gallery_arg, video_arg, processed.gallery_js(), plaintext_to_html(processed.info), plaintext_to_html(processed.comments, classname="comments")
 
 
 def txt2img_upscale(id_task: str, request: gr.Request, gallery, gallery_index, generation_info, *args):

@@ -200,6 +200,7 @@ class PiDForForge(scripts.Script):
 
     def postprocess(self, p, processed: Processed, *args):
         for image, info in self.results:
+            image.gallery_auxiliary = False  # an actual generated image, see Processed.gallery_js
             processed.extra_images.append(image)
             processed.infotexts.append(info)
         self.results.clear()

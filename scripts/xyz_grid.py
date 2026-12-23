@@ -425,7 +425,7 @@ def draw_xyz_grid(p, xs, ys, zs, x_labels, y_labels, z_labels, cell, draw_legend
                 cell_mode = processed_result.images[0].mode
                 # This corrects size in case of batches:
                 cell_size = processed_result.images[0].size
-            processed_result.images[idx] = Image.new(cell_mode, cell_size)
+            processed_result.images[idx] = images.mark_auxiliary(Image.new(cell_mode, cell_size))
 
     if first_axes_processed == "x":
         for ix, x in enumerate(xs):
@@ -655,8 +655,9 @@ class Script(scripts.Script):
         if not no_fixed_seeds:
             fix_seed(p)
 
-        if not opts.return_grid:
-            p.batch_size = 1
+        # always one image per cell, regardless of the batch settings; the batch size is handled in process_images_inner
+        p.n_iter = 1
+        p.do_not_save_grid = True
 
         def process_axis(opt, vals, vals_dropdown):
             if opt.label == "Nothing":
@@ -780,12 +781,8 @@ class Script(scripts.Script):
             else:
                 total_steps *= 2
 
-        total_steps *= p.n_iter
-
-        image_cell_count = p.n_iter * p.batch_size
-        cell_console_text = f"; {image_cell_count} images per cell" if image_cell_count > 1 else ""
         plural_s = "s" if len(zs) > 1 else ""
-        logger.info(f"X/Y/Z plot will create {len(xs) * len(ys) * len(zs) * image_cell_count} images on {len(zs)} {len(xs)}x{len(ys)} grid{plural_s}{cell_console_text}. (Total steps to process: {total_steps})")
+        logger.info(f"X/Y/Z plot will create {len(xs) * len(ys) * len(zs)} images on {len(zs)} {len(xs)}x{len(ys)} grid{plural_s}. (Total steps to process: {total_steps})")
         shared.total_tqdm.updateTotal(total_steps)
 
         shared.state.xyz_plot_x = AxisInfo(x_opt, xs)
@@ -924,7 +921,7 @@ class Script(scripts.Script):
                 )
                 new_image.paste(row, (0, height * y))
 
-            return new_image
+            return images.mark_auxiliary(new_image)
 
         if row_count == 0:  # Automatic
             if y_type + z_type > 0:

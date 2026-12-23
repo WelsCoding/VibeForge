@@ -15,6 +15,7 @@ function showModal(event) {
     }
     lb.style.display = "flex";
     lb.focus();
+    updateModalCounter();
 
     const tabTxt2Img = gradioApp().getElementById("tab_txt2img");
     const tabImg2Img = gradioApp().getElementById("tab_img2img");
@@ -25,6 +26,42 @@ function showModal(event) {
         gradioApp().getElementById("modal_save").style.display = "none";
     }
     event.stopPropagation();
+}
+
+// For the txt2img/img2img galleries: whether each item is a generated image, as opposed to a grid, mask, detected map, etc.
+const galleryGenerated = {};
+
+function setGalleryInfo(tabname, generationInfo) {
+    try {
+        galleryGenerated[tabname] = JSON.parse(generationInfo).gallery_generated;
+    } catch (e) {
+        delete galleryGenerated[tabname];
+    }
+    updateModalCounter();
+}
+
+// Shows "x/y" for the displayed image. Counts what is actually in the gallery, never the requested batch count.
+// Empty when the displayed image is not one of the generated images (e.g. a grid or a live preview).
+function updateModalCounter(index = selected_gallery_index()) {
+    const counter = gradioApp().getElementById("modalCounter");
+    const modalImage = gradioApp().getElementById("modalImage");
+    if (!counter || !modalImage) return;
+
+    const buttons = all_gallery_buttons();
+    const isDisplayed = (button) => button?.children[0]?.src === modalImage.src;
+    // the selection may lag behind the displayed image
+    if (!isDisplayed(buttons[index])) index = buttons.findIndex(isDisplayed);
+
+    const tabname = buttons[0]?.closest(".gradio-gallery")?.id.replace("_gallery", "");
+    let generated = galleryGenerated[tabname];
+    // no info about these images (e.g. Extras tab): all of them count
+    if (generated?.length !== buttons.length) generated = buttons.map(() => true);
+
+    const text = generated[index]
+        ? `${generated.slice(0, index + 1).filter(Boolean).length}/${generated.filter(Boolean).length}`
+        : "";
+    // only touch the DOM on change, as this is called from a mutation observer
+    if (counter.textContent !== text) counter.textContent = text;
 }
 
 function negmod(n, m) {
@@ -46,6 +83,7 @@ function updateOnBackgroundChange() {
                 modal.style.setProperty("background-image", `url(${modalImage.src})`);
             }
         }
+        updateModalCounter();
     }
 }
 
@@ -56,7 +94,8 @@ function modalImageSwitch(offset) {
         let result = selected_gallery_index();
 
         if (result != -1) {
-            let nextButton = galleryButtons[negmod(result + offset, galleryButtons.length)];
+            const nextIndex = negmod(result + offset, galleryButtons.length);
+            let nextButton = galleryButtons[nextIndex];
             nextButton.click();
             const modalImage = gradioApp().getElementById("modalImage");
             const modal = gradioApp().getElementById("lightboxModal");
@@ -64,6 +103,7 @@ function modalImageSwitch(offset) {
             if (modalImage.style.display === "none") {
                 modal.style.setProperty("background-image", `url(${modalImage.src})`);
             }
+            updateModalCounter(nextIndex);
             setTimeout(function () {
                 modal.focus();
             }, 10);
@@ -248,6 +288,10 @@ document.addEventListener("DOMContentLoaded", function () {
     modalToggleLivePreview.onclick = modalLivePreviewToggle;
     modalToggleLivePreview.title = "Toggle live preview";
     modalControls.appendChild(modalToggleLivePreview);
+
+    const modalCounter = document.createElement("div");
+    modalCounter.id = "modalCounter";
+    modalControls.appendChild(modalCounter);
 
     const modalClose = document.createElement("span");
     modalClose.className = "modalClose cursor";
