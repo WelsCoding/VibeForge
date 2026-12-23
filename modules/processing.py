@@ -869,6 +869,9 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
         _is_video: bool = _times > 1
         if _is_video:
             p.do_not_save_grid = True
+    elif hasattr(p, "is_xyz_pass"):
+        # one image per cell; checked here as the model can differ between cells, and Wan uses the batch size as the number of frames
+        p.batch_size = 1
 
     if args.dynamic_args.pid and isinstance(p, StableDiffusionProcessingTxt2Img):
         raise RuntimeError("PiD does not support txt2img")
@@ -1151,9 +1154,8 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
 
         index_of_first_image = 0
         unwanted_grid_because_of_img_count = len(output_images) < 2 and opts.grid_only_if_multiple
-        # X/Y/Z Plot uses the grid of a batch as the cell
-        unwanted_grid_because_not_xyz = opts.grid_only_xyz and not hasattr(p, "is_xyz_pass")
-        if (opts.return_grid or opts.grid_save) and not p.do_not_save_grid and not unwanted_grid_because_of_img_count and not unwanted_grid_because_not_xyz:
+        # scripts create their grids on their own
+        if (opts.return_grid or opts.grid_save) and not p.do_not_save_grid and not unwanted_grid_because_of_img_count and not opts.grid_only_scripts:
             grid = images.image_grid(output_images, p.batch_size)
 
             if opts.return_grid:

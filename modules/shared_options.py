@@ -46,7 +46,7 @@ options_templates.update(
             "save_images_add_number": OptionInfo(True, "Append an ascending number to the filename", component_args=hide_dirs),
             "save_images_replace_action": OptionInfo("Override", "Behavior when saving image to an existing filename", gr.Radio, {"choices": ("Override", "Number Suffix"), **hide_dirs}),
             "grid_save": OptionInfo(True, "Automatically save every generated image grid").info("<b>e.g.</b> for <b>X/Y/Z Plot</b>"),
-            "grid_only_xyz": OptionInfo(False, "Only create grids for X/Y/Z Plot").info("do not create, show, nor save grids for regular generations and other scripts"),
+            "grid_only_scripts": OptionInfo(False, "Do not create grids for regular generations").info("only create grids for <b>X/Y/Z Plot</b>, <b>Prompt Matrix</b>, and <b>Loopback</b>"),
             "grid_format": OptionInfo("jpg", "Image Format for Grids", gr.Dropdown, {"choices": ("jpg", "jpeg", "png", "webp", "jxl", "avif", "heif")}),
             "grid_extended_filename": OptionInfo(False, "Append extended info (seed, prompt, etc.) to the filename when saving grids"),
             "grid_only_if_multiple": OptionInfo(True, "Do not save grids that contain only one image"),
