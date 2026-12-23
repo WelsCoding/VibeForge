@@ -386,8 +386,12 @@ def create_ui():
                 show_progress=False,
             )
 
-            toprow.prompt.submit(**txt2img_args).then(fn=cleanup)
-            toprow.submit.click(**txt2img_args).then(fn=cleanup)
+            # tells the preview which gallery items are generated images; purely client-side
+            txt2img_gallery_info = dict(fn=None, _js="(x) => setGalleryInfo('txt2img', x)", inputs=[output_panel.generation_info])
+
+            for event in (toprow.prompt.submit(**txt2img_args), toprow.submit.click(**txt2img_args)):
+                event.then(**txt2img_gallery_info)
+                event.then(fn=cleanup)
 
             def select_gallery_image(index):
                 index = int(index)
@@ -396,7 +400,7 @@ def create_ui():
                 return gr.update(selected_index=index)
 
             txt2img_upscale_inputs = txt2img_inputs[0:1] + [output_panel.gallery, dummy_component_number, output_panel.generation_info] + txt2img_inputs[1:]
-            output_panel.button_upscale.click(
+            upscale_event = output_panel.button_upscale.click(
                 fn=wrap_gradio_gpu_call(modules.txt2img.txt2img_upscale, extra_outputs=[None, "", ""]),
                 _js="submit_txt2img_upscale",
                 inputs=txt2img_upscale_inputs,
@@ -407,7 +411,9 @@ def create_ui():
                     output_panel.html_log,
                 ],
                 show_progress=False,
-            ).then(fn=select_gallery_image, js="selected_gallery_index", inputs=[dummy_component], outputs=[output_panel.gallery])
+            )
+            upscale_event.then(**txt2img_gallery_info)
+            upscale_event.then(fn=select_gallery_image, js="selected_gallery_index", inputs=[dummy_component], outputs=[output_panel.gallery])
 
             res_switch_btn.click(lambda w, h: (h, w), inputs=[width, height], outputs=[width, height], show_progress=False)
 
@@ -422,7 +428,7 @@ def create_ui():
                     output_panel.html_log,
                 ],
                 show_progress=False,
-            )
+            ).then(**txt2img_gallery_info)
 
             txt2img_paste_fields = [
                 PasteField(toprow.prompt, "Prompt", api="prompt"),
@@ -759,8 +765,11 @@ def create_ui():
                 show_progress=False,
             )
 
-            toprow.prompt.submit(**img2img_args).then(fn=cleanup)
-            toprow.submit.click(**img2img_args).then(fn=cleanup)
+            img2img_gallery_info = dict(fn=None, _js="(x) => setGalleryInfo('img2img', x)", inputs=[output_panel.generation_info])
+
+            for event in (toprow.prompt.submit(**img2img_args), toprow.submit.click(**img2img_args)):
+                event.then(**img2img_gallery_info)
+                event.then(fn=cleanup)
 
             res_switch_btn.click(lambda w, h: (h, w), inputs=[width, height], outputs=[width, height], show_progress=False)
 
@@ -783,7 +792,7 @@ def create_ui():
                     output_panel.html_log,
                 ],
                 show_progress=False,
-            )
+            ).then(**img2img_gallery_info)
 
             img2img_paste_fields = [
                 (toprow.prompt, "Prompt"),

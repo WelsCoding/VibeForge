@@ -425,7 +425,7 @@ def draw_xyz_grid(p, xs, ys, zs, x_labels, y_labels, z_labels, cell, draw_legend
                 cell_mode = processed_result.images[0].mode
                 # This corrects size in case of batches:
                 cell_size = processed_result.images[0].size
-            processed_result.images[idx] = Image.new(cell_mode, cell_size)
+            processed_result.images[idx] = images.mark_auxiliary(Image.new(cell_mode, cell_size))
 
     if first_axes_processed == "x":
         for ix, x in enumerate(xs):
@@ -924,7 +924,7 @@ class Script(scripts.Script):
                 )
                 new_image.paste(row, (0, height * y))
 
-            return new_image
+            return images.mark_auxiliary(new_image)
 
         if row_count == 0:  # Automatic
             if y_type + z_type > 0:
