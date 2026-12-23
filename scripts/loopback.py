@@ -116,7 +116,7 @@ class Loopback(scripts.Script):
             if state.interrupted or state.stopping_generation:
                 break
 
-        if len(history) > 1:
+        if len(history) > 1 and not opts.grid_only_xyz:
             grid = images.image_grid(history, rows=1)
             if opts.grid_save:
                 images.save_image(grid, p.outpath_grids, "grid", initial_seed, p.prompt, opts.grid_format, info=info, short_filename=not opts.grid_extended_filename, grid=True, p=p)

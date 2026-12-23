@@ -43,8 +43,15 @@ onAfterUiUpdate(function () {
     // Multiple copies of the images are in the DOM when one is selected. Dedup with a Set to get the real number generated.
     const imgs = new Set(Array.from(galleryPreviews).map((img) => img.src));
 
+    // do not count grids, etc.
+    const tabname = galleryPreviews[0].closest(".gradio-gallery")?.id.replace("_gallery", "");
+    const generated = galleryGenerated[tabname];
+    let count = imgs.size;
+    if (generated?.length === imgs.size) count = Math.max(generated.filter(Boolean).length, 1);
+    else if (imgs.size > 1 && opts.return_grid && !opts.grid_only_xyz) count -= 1;
+
     const notification = new Notification("Diffusion WebUI", {
-        body: `Generated ${imgs.size > 1 ? imgs.size - opts.return_grid : 1} image${imgs.size > 1 ? "s" : ""}`,
+        body: `Generated ${count} image${count === 1 ? "" : "s"}`,
         icon: headImg,
         image: headImg,
     });
