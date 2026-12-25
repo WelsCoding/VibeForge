@@ -1851,6 +1851,69 @@ body.resizing .resize-handle {
     opacity: 0.25 !important;
 }
 
+/* prompt comment toggle button: deliberately the same size and
+   shape as the other tool buttons (.gradio-button.tool above) -
+   only the monospace glyph differs, so it stays aligned with them */
+.gradio-button.tool.prompt-comment-toggle {
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+
+/* greyed-out prompt comments: javascript/promptComments.js puts a
+   backdrop behind the prompt textarea (a textarea cannot colour
+   substrings) and makes the textarea's own text transparent. The
+   classes below are only added by that script once the backdrop
+   exists, so without it the prompt box looks exactly as before. */
+.prompt-comment-host {
+    position: relative !important;
+}
+
+.prompt-comment-backdrop {
+    position: absolute;
+    z-index: 0;
+    overflow: hidden;
+    pointer-events: none;
+    border-style: solid;
+    border-color: transparent;
+    color: var(--body-text-color);
+}
+
+.prompt-comment-backdrop.is-disabled {
+    opacity: 0.25;
+}
+
+.prompt-comment-backdrop-inner {
+    transform-origin: 0 0;
+    will-change: transform;
+}
+
+.prompt-comment-inactive,
+.prompt-comment-placeholder {
+    color: var(--input-placeholder-color);
+}
+
+textarea.prompt-comment-textarea {
+    position: relative;
+    z-index: 1;
+    background: transparent !important;
+    color: transparent !important;
+    -webkit-text-fill-color: transparent !important;
+    caret-color: var(--body-text-color);
+}
+
+textarea.prompt-comment-textarea::placeholder {
+    color: transparent !important;
+}
+
+textarea.prompt-comment-textarea::selection {
+    background: rgba(110, 160, 255, 0.35);
+    color: transparent;
+}
+
+textarea.prompt-comment-textarea::-moz-selection {
+    background: rgba(110, 160, 255, 0.35);
+    color: transparent;
+}
+
 #txt2img_enable_mahiro,
 #img2img_enable_mahiro {
     min-width: 0 !important;
