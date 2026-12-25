@@ -1851,16 +1851,11 @@ body.resizing .resize-handle {
     opacity: 0.25 !important;
 }
 
-/* prompt comment toggle button: its glyph needs a little more
-   room than the single-emoji tool buttons next to it */
+/* prompt comment toggle button: deliberately the same size and
+   shape as the other tool buttons (.gradio-button.tool above) -
+   only the monospace glyph differs, so it stays aligned with them */
 .gradio-button.tool.prompt-comment-toggle {
-    min-width: 3.4em !important;
-    max-width: none !important;
-    padding-left: 0.35em;
-    padding-right: 0.35em;
     font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
-    font-size: 0.85em;
-    letter-spacing: -0.03em;
 }
 
 /* greyed-out prompt comments: javascript/promptComments.js puts a

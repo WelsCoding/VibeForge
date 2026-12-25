@@ -313,7 +313,7 @@ def test_button_is_in_the_tools_row_of_both_tabs():
     assert "fn=None" in toprow[toprow.index("self.toggle_comment_button.click") :][:200]
 
     ui_source = (ROOT / "modules" / "ui.py").read_text(encoding="utf-8")
-    assert 'toggle_prompt_comment_symbol = "/* */"' in ui_source
+    assert 'toggle_prompt_comment_symbol = "/*"' in ui_source
     # both tabs get a toprow, so both get the button
     assert ui_source.count("ui_toprow.Toprow(") == 2
 
@@ -327,6 +327,12 @@ def test_javascript_and_css_for_the_overlay_exist():
 
     css = (ROOT / "style.css").read_text(encoding="utf-8")
     assert ".gradio-button.tool.prompt-comment-toggle" in css
+    # same size/shape as the other tool buttons: the toggle rule must not
+    # override the .gradio-button.tool box (width/height/font-size/padding),
+    # otherwise it ends up longer and misaligned next to its neighbours
+    toggle_rule = re.search(r"\.gradio-button\.tool\.prompt-comment-toggle \{([^}]*)\}", css).group(1)
+    for prop in ("width", "height", "font-size", "padding", "margin"):
+        assert prop not in toggle_rule, toggle_rule
     assert "textarea.prompt-comment-textarea" in css
     assert ".prompt-comment-inactive" in css
     # grey = the muted placeholder colour, in both themes

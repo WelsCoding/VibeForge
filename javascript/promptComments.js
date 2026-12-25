@@ -7,7 +7,7 @@
 // strips them before counting prompt tokens. This file only adds the editor
 // affordance on top of that syntax:
 //
-//   * the /* */ tool button wraps the current selection in /* ... */, or
+//   * the /* tool button wraps the current selection in /* ... */, or
 //     removes the delimiters of every block comment intersecting the
 //     selection. Selecting the whole prompt therefore un-comments every
 //     comment inside it at once, and selecting a commented part again and
