@@ -21,6 +21,7 @@ class Toprow:
 
     paste = None
     clear_prompt_button = None
+    toggle_comment_button = None
     apply_styles = None
     restore_progress_button = None
 
@@ -133,11 +134,14 @@ class Toprow:
                 clear_prompt_symbol,
                 paste_symbol,
                 restore_progress_symbol,
+                toggle_prompt_comment_symbol,
             )
 
             self.paste = ToolButton(value=paste_symbol, elem_id="paste", tooltip="Read generation parameters from prompt or last generation if prompt is empty into user interface.")
             self.clear_prompt_button = ToolButton(value=clear_prompt_symbol, elem_id=f"{self.id_part}_clear_prompt", tooltip="Clear prompt")
             self.apply_styles = ToolButton(value=ui_prompt_styles.styles_materialize_symbol, elem_id=f"{self.id_part}_style_apply", tooltip="Apply all selected styles to prompts. Strips comments, if enabled.")
+            self.toggle_comment_button = ToolButton(value=toggle_prompt_comment_symbol, elem_id=f"{self.id_part}_toggle_comment", elem_classes=["prompt-comment-toggle"], tooltip="Comment out the selected text in the prompt you last clicked in (/* ... */), so it is ignored when generating. Select a commented part and click again to make it active again.")
+            self.toggle_comment_button.click(fn=None, _js=f"function(){{ togglePromptCommentSelection('{self.id_part}'); }}")
 
             self.restore_progress_button = ToolButton(value=restore_progress_symbol, elem_id=f"{self.id_part}_restore_progress", visible=False, tooltip="Restore progress")
 
