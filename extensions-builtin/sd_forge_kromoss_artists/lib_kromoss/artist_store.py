@@ -5,6 +5,11 @@ Unlike textual inversion, these files contain an ``[N, 4096]`` table in Qwen3.5'
 hidden space. They are never registered with, or dispatched through, Forge's
 textual-inversion loader.
 
+One artist occupies ``T_i >= 1`` consecutive rows (``[N, 4096]`` with
+``N == sum(T_i)``). The optional ``token_counts`` LUT in the vocabulary JSON
+(or embedded ``vocab_json``) supplies ``T_i``; when it is absent every artist
+owns exactly one row, which keeps the original single-token format working.
+
 Based on: https://huggingface.co/lodestones/kromoss-artist-embeddings
 """
 
@@ -19,7 +24,7 @@ import os
 import re
 import threading
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -51,6 +56,8 @@ class ParsedArtist:
     name: str
     index: int
     weight: float
+    offset: int = -1
+    num_tokens: int = 1
 
 
 @dataclass
@@ -62,6 +69,17 @@ class VocabIndex:
     by_name: dict[str, int]
     by_alt: dict[str, int]
     ranked: list[tuple[str, int, str]]
+    # Per-artist prefix token counts, their starting row in the table, and the
+    # table row count they require (sum of token_counts).
+    token_counts: list[int] = field(default_factory=list)
+    offsets: list[int] = field(default_factory=list)
+    total_tokens: int = 0
+
+    def artist_rows(self, index: int) -> tuple[int, int]:
+        """Return ``(offset, num_tokens)`` for an artist, tolerating a bare index."""
+        num_tokens = int(self.token_counts[index]) if index < len(self.token_counts) else 1
+        offset = int(self.offsets[index]) if index < len(self.offsets) else int(index)
+        return offset, max(1, num_tokens)
 
 
 def get_embedding_dirs() -> list[Path]:
@@ -258,8 +276,44 @@ def compute_vocab_sha256(artists: list[str], version: int = 1) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
+def _resolve_token_counts(raw_token_counts: Any, artists: list[str], source_path: str) -> list[int]:
+    """Normalize the optional per-artist ``token_counts`` LUT.
+
+    Absent means one row per artist, exactly like the original single-token
+    format. A list must match the artists one-to-one; a dict is keyed by artist
+    name and defaults missing entries to a single token.
+    """
+    if raw_token_counts is None:
+        return [1] * len(artists)
+    if isinstance(raw_token_counts, dict):
+        token_counts = [int(raw_token_counts.get(artist, 1)) for artist in artists]
+    elif isinstance(raw_token_counts, list):
+        if len(raw_token_counts) != len(artists):
+            raise ValueError(
+                f"token_counts length ({len(raw_token_counts)}) does not match the "
+                f"{len(artists)} artists in {Path(source_path).name}"
+            )
+        token_counts = [int(count) for count in raw_token_counts]
+    else:
+        raise ValueError(f"Unsupported token_counts format in {Path(source_path).name}")
+    if any(count < 1 for count in token_counts):
+        raise ValueError(f"Artist token_counts entries must be >= 1 in {Path(source_path).name}")
+    return token_counts
+
+
+def token_offsets(token_counts: list[int]) -> tuple[list[int], int]:
+    """Return the first table row of each artist plus the total row count."""
+    offsets: list[int] = []
+    total = 0
+    for count in token_counts:
+        offsets.append(total)
+        total += int(count)
+    return offsets, total
+
+
 def _parse_vocab(raw: Any, source_path: str) -> VocabIndex:
     version = 1
+    raw_token_counts: Any = None
     if isinstance(raw, list):
         artists = [str(artist) for artist in raw]
         counts: dict[str, int] = {}
@@ -274,6 +328,7 @@ def _parse_vocab(raw: Any, source_path: str) -> VocabIndex:
             counts = {artist: int(count) for artist, count in zip(artists, raw_counts)}
         else:
             counts = {}
+        raw_token_counts = raw.get("token_counts")
         expected_sha = str(raw.get("sha256") or "")
     else:
         raise ValueError(f"Unsupported artist vocabulary JSON format in {Path(source_path).name}")
@@ -284,6 +339,9 @@ def _parse_vocab(raw: Any, source_path: str) -> VocabIndex:
     sha = compute_vocab_sha256(artists, version=version)
     if expected_sha and expected_sha != sha:
         raise ValueError(f"Artist vocabulary sha256 mismatch in {Path(source_path).name}")
+
+    token_counts = _resolve_token_counts(raw_token_counts, artists, source_path)
+    offsets, total_tokens = token_offsets(token_counts)
 
     by_name: dict[str, int] = {}
     by_alt: dict[str, int] = {}
@@ -297,7 +355,18 @@ def _parse_vocab(raw: Any, source_path: str) -> VocabIndex:
         [(name, counts.get(name, 0), name.lower().replace("_", " ")) for name in artists],
         key=lambda item: (-item[1], item[0]),
     )
-    return VocabIndex(source_path, artists, counts, sha, by_name, by_alt, ranked)
+    return VocabIndex(
+        source_path,
+        artists,
+        counts,
+        sha,
+        by_name,
+        by_alt,
+        ranked,
+        token_counts,
+        offsets,
+        total_tokens,
+    )
 
 
 def read_safetensors_meta(path: Path) -> dict[str, str]:
@@ -362,6 +431,17 @@ def load_vocab_for_embeddings(
     return CACHE.get_vocab(fallback) if fallback is not None else None
 
 
+def _fit_single_artist_rows(vocab: VocabIndex, rows: int) -> VocabIndex:
+    """A ``[T, 4096]`` table for one artist with no ``token_counts`` is ``T`` tokens.
+
+    This matches upstream and keeps pre-``token_counts`` single-artist tables
+    loadable, while ordinary one-token tables (``T == 1``) stay untouched.
+    """
+    if len(vocab.artists) != 1 or vocab.total_tokens != 1 or rows <= 1:
+        return vocab
+    return replace(vocab, token_counts=[int(rows)], offsets=[0], total_tokens=int(rows))
+
+
 def load_table_and_vocab(
     emb_path: Path,
     vocab_path: Path | None = None,
@@ -376,10 +456,32 @@ def load_table_and_vocab(
             f"{emb_path.stem}.json beside it, or use a table with embedded vocab_json metadata."
         )
     table, metadata = CACHE.get_table(emb_path)
-    if table.shape[0] != len(vocab.artists):
+    rows = int(table.shape[0])
+    vocab = _fit_single_artist_rows(vocab, rows)
+    if vocab.total_tokens != rows and vocab_path is None:
+        # A stale/moved sidecar without token_counts would shadow a correct
+        # embedded vocab_json and report a bogus row count. Prefer the embedded
+        # vocabulary when only it describes this table.
+        embedded = CACHE.get_embedded_vocab(emb_path)
+        if embedded is not None and embedded.path != vocab.path:
+            fitted = _fit_single_artist_rows(embedded, rows)
+            if fitted.total_tokens == rows:
+                logger.warning(
+                    "[Kromoss Artists] %s expects %d tokens but the table has %d rows; "
+                    "using the embedded vocab_json (check the %s sidecar for a missing token_counts).",
+                    Path(vocab.path).name,
+                    vocab.total_tokens,
+                    rows,
+                    emb_path.stem,
+                )
+                vocab = fitted
+    if vocab.total_tokens != rows:
         raise ValueError(
-            f"Kromoss table/vocabulary row mismatch: {emb_path.name} has {table.shape[0]} rows, "
-            f"but the vocabulary has {len(vocab.artists)} artists"
+            f"Kromoss table/vocabulary row mismatch: {emb_path.name} has {rows} rows, "
+            f"but the vocabulary describes {len(vocab.artists)} artists / "
+            f"{vocab.total_tokens} prefix tokens. For multi-token tables the JSON needs "
+            f"token_counts ({rows // max(1, len(vocab.artists))} rows per artist here, "
+            f"summing to {rows}); single-token tables need exactly {len(vocab.artists)} rows."
         )
     expected_sha = metadata.get("vocab_sha256", "")
     if expected_sha and expected_sha != vocab.sha256:
@@ -454,7 +556,8 @@ def parse_artists(text: str, vocab: VocabIndex, *, unknown_mode: str = "warn_and
             raise ValueError(f"Invalid weight for artist {part!r}")
         if weight == 0.0:
             continue
-        resolved.append(ParsedArtist(part, name, index, weight))
+        offset, num_tokens = vocab.artist_rows(index)
+        resolved.append(ParsedArtist(part, name, index, weight, offset, num_tokens))
     return resolved, unknown
 
 
@@ -488,6 +591,32 @@ def prompt_length_bias(sequence_length: int, *, ref_tokens: int = 0, length_comp
     return float(length_comp) * math.log(float(sequence_length) / float(reference))
 
 
+def _artist_token_slice(table: torch.Tensor, artist: ParsedArtist) -> torch.Tensor:
+    """Return one artist's ``[T_i, D]`` float32 token rows."""
+    start = artist.offset if artist.offset >= 0 else artist.index
+    num_tokens = max(1, int(artist.num_tokens))
+    if start < 0 or start + num_tokens > table.shape[0]:
+        raise ValueError(
+            f"Kromoss artist {artist.name!r} needs table rows {start}..{start + num_tokens - 1}, "
+            f"but the table only has {table.shape[0]} rows"
+        )
+    return table[start : start + num_tokens].float()
+
+
+def _norm_preserving_mix(vectors: torch.Tensor, weights: list[float]) -> torch.Tensor:
+    """Weighted average of ``[M, D]`` or ``[M, T, D]`` vectors with the mean norm restored."""
+    weight_tensor = torch.tensor(weights, dtype=torch.float32)
+    while weight_tensor.ndim < vectors.ndim:
+        weight_tensor = weight_tensor.unsqueeze(-1)
+    weight_sum = weight_tensor.sum().clamp_min(1e-8)
+    mixed = (vectors * weight_tensor).sum(dim=0, keepdim=True) / weight_sum
+    norms = vectors.norm(dim=-1, keepdim=True)
+    target_norm = (norms * weight_tensor).sum(dim=0, keepdim=True) / weight_sum
+    mixed = mixed * (target_norm / mixed.norm(dim=-1, keepdim=True).clamp_min(1e-6))
+    # [1, T, D] -> [T, D] for the per-slot blend; the pooled blend stays [1, D].
+    return mixed.squeeze(0) if mixed.ndim == 3 else mixed
+
+
 def build_artist_prefix(
     table: torch.Tensor,
     parsed: list[ParsedArtist],
@@ -497,13 +626,23 @@ def build_artist_prefix(
     bias_mapping: str = "linear",
     extra_bias: float = 0.0,
 ) -> tuple[torch.Tensor | None, list[float]]:
+    """Build ``(prefix [K, D], per-row attention bias [K])`` for the parsed artists.
+
+    Multi-token artist tables (``T_i > 1`` rows per artist, heterogenous counts
+    allowed) match the upstream ``kromoss-artist-embeddings`` prototype:
+
+    * ``concat`` keeps every artist's ``[T_i, D]`` slice in order, so ``K`` is
+      ``sum(T_i)``; each artist's bias applies to all of its own rows.
+    * ``blend`` with one artist returns its exact ``[T_0, D]`` rows, ``blend``
+      with several artists of equal ``T`` averages per token slot, and unequal
+      ``T`` mean-pools (norm-preserving) each artist before averaging.
+    """
     if not parsed or strength <= 0.0:
         return None, []
     if bias_mapping not in ("linear", "log"):
         raise ValueError(f"Unsupported bias mapping {bias_mapping!r}")
 
-    indices = torch.tensor([artist.index for artist in parsed], dtype=torch.long)
-    vectors = table.index_select(0, indices).float()
+    slices = [_artist_token_slice(table, artist) for artist in parsed]
     weights = [float(artist.weight) for artist in parsed]
 
     def artist_bias(weight: float) -> float:
@@ -515,19 +654,29 @@ def build_artist_prefix(
             raise ValueError("Combined Kromoss artist weight and strength must be finite")
         return bias_for(effective_weight, bias_mapping, 1.0) + float(extra_bias)
 
-    if mode == "blend" and len(parsed) > 1:
-        weight_tensor = torch.tensor(weights, dtype=torch.float32).unsqueeze(-1)
-        weight_sum = weight_tensor.sum().clamp_min(1e-8)
-        mixed = (vectors * weight_tensor).sum(dim=0, keepdim=True) / weight_sum
-        norms = vectors.norm(dim=-1, keepdim=True)
-        target_norm = (norms * weight_tensor).sum(dim=0, keepdim=True) / weight_sum
-        mixed = mixed * (target_norm / mixed.norm(dim=-1, keepdim=True).clamp_min(1e-6))
-        return mixed, [artist_bias(1.0)]
     if mode == "blend":
-        return vectors, [artist_bias(weights[0])]
+        if len(parsed) == 1:
+            return slices[0], [artist_bias(weights[0])] * int(slices[0].shape[0])
+        token_counts = {int(vectors.shape[0]) for vectors in slices}
+        if len(token_counts) == 1:
+            mixed = _norm_preserving_mix(torch.stack(slices, dim=0), weights)
+            return mixed, [artist_bias(1.0)] * int(mixed.shape[0])
+        pooled = []
+        for vectors in slices:
+            average_norm = vectors.norm(dim=-1).mean()
+            mean = vectors.mean(dim=0, keepdim=True)
+            pooled.append(mean * (average_norm / mean.norm(dim=-1, keepdim=True).clamp_min(1e-6)))
+        mixed = _norm_preserving_mix(torch.cat(pooled, dim=0), weights)
+        return mixed, [artist_bias(1.0)]
     if mode != "concat":
         raise ValueError(f"Unsupported artist mode {mode!r}; expected 'concat' or 'blend'")
-    return vectors, [artist_bias(weight) for weight in weights]
+    prefix = torch.cat(slices, dim=0)
+    biases = [
+        artist_bias(weight)
+        for vectors, weight in zip(slices, weights)
+        for _ in range(int(vectors.shape[0]))
+    ]
+    return prefix, biases
 
 
 def _truthy(value: Any) -> bool:
@@ -649,10 +798,12 @@ class ArtistPrompt:
         if emb_path is not None and vocab_path is None:
             # Resolve with the same priority as generation (sidecars, embedded
             # metadata, artists.json, then vocab_sha256 matches). Source + SHA
-            # is the semantic cache key and covers fallback JSON edits too.
+            # is the semantic cache key and covers fallback JSON edits too;
+            # token_counts is included because the SHA does not cover it and a
+            # patched sidecar can change row ownership without changing names.
             auto_vocab = load_vocab_for_embeddings(emb_path, extra_dirs=self.directories)
             if auto_vocab is not None:
-                auto_vocab_key = (auto_vocab.path, auto_vocab.sha256)
+                auto_vocab_key = (auto_vocab.path, auto_vocab.sha256, tuple(auto_vocab.token_counts))
         return (
             self.embedding_file,
             self.artists,
@@ -738,17 +889,20 @@ def search_payload(file_param: str, vocab_param: str, query: str, limit: int = 2
     try:
         vocab = resolve_vocab_for_autocomplete(file_param, vocab_param or AUTO_VOCAB, directories)
     except Exception as exc:
-        return {"artists": [], "total": 0, "found": False, "error": str(exc)}
+        return {"artists": [], "total": 0, "tokens": 0, "found": False, "error": str(exc)}
     if vocab is None:
         return {
             "artists": [],
             "total": 0,
+            "tokens": 0,
             "found": False,
             "error": "No artist vocabulary JSON or embedded vocab_json was found for this table.",
         }
     return {
         "artists": search_artists(vocab, query, limit=limit),
         "total": len(vocab.artists),
+        "tokens": vocab.total_tokens,
+        "multi_token": any(count > 1 for count in vocab.token_counts),
         "found": True,
         "vocab_file": Path(vocab.path.split("#", 1)[0]).name,
     }
@@ -759,6 +913,8 @@ def info_payload(file_param: str, vocab_param: str = AUTO_VOCAB, directories=Non
     return {
         "found": payload["found"],
         "total": payload["total"],
+        "tokens": payload.get("tokens", 0),
+        "multi_token": payload.get("multi_token", False),
         "vocab_file": payload.get("vocab_file", ""),
         "error": payload.get("error", ""),
         "files": list_embedding_files(directories),

@@ -32,7 +32,9 @@ from lib_kromoss.artist_store import (  # noqa: E402
     apply_artist_prefix,
     build_artist_prefix,
     compute_vocab_sha256,
+    info_payload,
     list_embedding_files,
+    load_table_and_vocab,
     parse_artists,
     resolve_embedding_path,
     resolve_vocab_path,
@@ -51,23 +53,27 @@ ARTISTS = ["wlop", "yuumei", "ruu (tksymkw)", "cashier:3"]
 COUNTS = {"wlop": 1200, "yuumei": 2400, "ruu (tksymkw)": 800, "cashier:3": 10}
 
 
-def vocab_document(artists=None):
+def vocab_document(artists=None, token_counts=None):
     names = ARTISTS if artists is None else artists
-    return {
+    document = {
         "version": 1,
         "artists": names,
         "counts": {name: COUNTS.get(name, 1) for name in names},
         "sha256": compute_vocab_sha256(names),
     }
+    if token_counts is not None:
+        document["token_counts"] = list(token_counts)
+    return document
 
 
-def write_table(path: Path, *, embedded=True, table=None, metadata=None, artists=None):
+def write_table(path: Path, *, embedded=True, table=None, metadata=None, artists=None, token_counts=None):
     names = ARTISTS if artists is None else artists
     if table is None:
-        table = torch.zeros(len(names), 4096, dtype=torch.float32)
-        for row in range(len(names)):
+        rows = sum(token_counts) if token_counts is not None else len(names)
+        table = torch.zeros(rows, 4096, dtype=torch.float32)
+        for row in range(rows):
             table[row].fill_(row + 1.0)
-    document = vocab_document(names)
+    document = vocab_document(names, token_counts=token_counts)
     meta = {"vocab_sha256": document["sha256"]}
     if embedded:
         meta["vocab_json"] = json.dumps(document)
@@ -156,8 +162,9 @@ def test_table_and_vocab_validation(local_models):
     with pytest.raises(FileNotFoundError, match="vocabulary JSON"):
         request.apply([torch.zeros(4, 4096)])
 
+    # Two artists without token_counts need exactly two rows; the table has four.
     bad_vocab = root / "bad.json"
-    bad_vocab.write_text(json.dumps(vocab_document(["someone"])), encoding="utf-8")
+    bad_vocab.write_text(json.dumps(vocab_document(["someone", "else"])), encoding="utf-8")
     with pytest.raises(ValueError, match="row mismatch"):
         make_prompt(root, "@wlop", vocab_file="bad.json").apply([torch.zeros(4, 4096)])
 
@@ -224,6 +231,220 @@ def test_concat_and_blend_prefix_math(local_models):
     expected *= ((table[0].norm() * 1.5 + table[1].norm() * 0.5) / 2.0) / expected.norm()
     assert torch.allclose(blended[0], expected)
     assert blend_bias == pytest.approx([0.4])
+
+
+# endregion
+
+# region multi-token artist tables
+
+MULTI_ARTISTS = ["wlop", "yuumei", "ruu (tksymkw)", "cashier:3"]
+MULTI_TOKEN_COUNTS = [4, 4, 4, 4]
+
+
+def constant_rows(values: list[float]) -> torch.Tensor:
+    table = torch.zeros(len(values), 4096, dtype=torch.float32)
+    for row, value in enumerate(values):
+        table[row].fill_(float(value))
+    return table
+
+
+def write_multi_token_table(root: Path, name="multi4.safetensors", **kwargs):
+    return write_table(
+        root / name,
+        artists=MULTI_ARTISTS,
+        token_counts=MULTI_TOKEN_COUNTS,
+        **kwargs,
+    )
+
+
+def test_token_counts_lut_is_read_from_sidecar_and_embedded_vocab(tmp_path):
+    table, document = write_multi_token_table(tmp_path, embedded=False, metadata={})
+    (tmp_path / "multi4.json").write_text(json.dumps(document), encoding="utf-8")
+
+    loaded, vocab = load_table_and_vocab(tmp_path / "multi4.safetensors", extra_dirs=[tmp_path])
+    assert torch.equal(loaded, table)
+    assert vocab.token_counts == MULTI_TOKEN_COUNTS
+    assert vocab.offsets == [0, 4, 8, 12]
+    assert vocab.total_tokens == 16
+
+    # A dict LUT keyed by artist name is accepted too (upstream compatibility).
+    document = vocab_document(MULTI_ARTISTS)
+    document["token_counts"] = {name: 4 for name in MULTI_ARTISTS}
+    (tmp_path / "multi4.json").write_text(json.dumps(document), encoding="utf-8")
+    payload = info_payload("multi4.safetensors", AUTO_VOCAB, directories=[tmp_path])
+    assert (payload["total"], payload["tokens"], payload["multi_token"]) == (4, 16, True)
+
+
+def test_training_frontend_export_pair_loads(tmp_path):
+    """Reproduce a `training-frontend` export: 4 artists x 4 tokens with both
+    the embedded vocab_json and the `<stem>.json` sidecar of save_table()."""
+    names = MULTI_ARTISTS
+    token_counts = MULTI_TOKEN_COUNTS
+    sha = compute_vocab_sha256(names)
+    document = {
+        "version": 1,
+        "num_artists": len(names),
+        "sha256": sha,
+        "artists": names,
+        "counts": {name: 7 for name in names},
+        "token_counts": token_counts,
+        "requires_lora": False,
+        "updated_at": "2026-12-30T10:46:04Z",
+    }
+    table = constant_rows([1.0, 2.0, 3.0, 4.0] * 4)
+    header = {
+        "num_artists": str(len(names)),
+        "total_tokens": str(sum(token_counts)),
+        "requires_lora": "false",
+        "updated_at": "2026-12-30T10:46:04Z",
+        "vocab_sha256": sha,
+        "vocab_json": json.dumps(document, separators=(",", ":")),
+    }
+    path = tmp_path / "moss-20261230-104604-step000081.safetensors"
+    save_file({"weight": table.contiguous()}, str(path), metadata=header)
+    path.with_suffix(".json").write_text(json.dumps(document, indent=2), encoding="utf-8")
+
+    output = ArtistPrompt(path.name, "@wlop:1.2, @yuumei", directories=(str(tmp_path),)).apply([torch.zeros(6, 4096)])
+    assert output["crossattn"][0].shape == (14, 4096)
+    assert torch.equal(output["crossattn"][0][:8], table[:8])
+    assert output[TOKEN_WEIGHTS][0][:8, 1].tolist() == pytest.approx([0.4] * 4 + [0.0] * 4)
+    blended = ArtistPrompt(path.name, "@wlop, @yuumei", mode="blend", directories=(str(tmp_path),)).apply([torch.zeros(6, 4096)])
+    assert blended[0].shape == (10, 4096)
+
+
+def test_multi_token_table_prepends_every_artist_row(tmp_path):
+    """4 artists x 4 tokens = 16 rows; the old loader rejected this as a mismatch."""
+    table, document = write_multi_token_table(tmp_path, embedded=False, metadata={})
+    (tmp_path / "multi4.json").write_text(json.dumps(document), encoding="utf-8")
+    text = torch.randn(5, 4096)
+    output = ArtistPrompt("multi4.safetensors", "@wlop", directories=(str(tmp_path),)).apply([text])
+    assert isinstance(output, list)
+    assert output[0].shape == (9, 4096)
+    assert torch.equal(output[0][:4], table[0:4])
+    assert torch.equal(output[0][4:], text)
+
+
+def test_multi_token_artist_bias_covers_each_artist_row(tmp_path):
+    table, _ = write_multi_token_table(tmp_path)
+    native = neutral_weights(3)
+    native[1, 1] = 2.0
+    conditioning = {
+        "crossattn": [torch.randn(3, 4096)],
+        TOKEN_WEIGHTS: [native],
+        HAS_ATTENTION_BIAS: [torch.tensor([True])],
+        PROMPT_WEIGHT_ENGINE: ["moss"],
+    }
+    output = ArtistPrompt("multi4.safetensors", "@wlop:1.5, @yuumei:0.5", directories=(str(tmp_path),)).apply(conditioning)
+    assert output["crossattn"][0].shape == (11, 4096)
+    assert torch.equal(output["crossattn"][0][:8], table[0:8])
+    rows = output[TOKEN_WEIGHTS][0]
+    assert rows.shape == (11, 2)
+    assert torch.equal(rows[:8, 0], torch.ones(8))
+    assert rows[:4, 1].tolist() == pytest.approx([1.0] * 4)
+    assert rows[4:8, 1].tolist() == pytest.approx([-1.0] * 4)
+    assert torch.equal(rows[8:], native)
+    assert bool(output[HAS_ATTENTION_BIAS][0].item()) is True
+
+
+def test_multi_token_table_without_token_counts_explains_the_mismatch(tmp_path):
+    save_file({"weight": torch.randn(16, 4096)}, str(tmp_path / "legacy.safetensors"), metadata={})
+    (tmp_path / "legacy.json").write_text(json.dumps(vocab_document(MULTI_ARTISTS)), encoding="utf-8")
+    with pytest.raises(ValueError, match="token_counts"):
+        ArtistPrompt("legacy.safetensors", "@wlop", directories=(str(tmp_path),)).apply([torch.zeros(2, 4096)])
+
+
+def test_stale_sidecar_without_token_counts_falls_back_to_embedded_vocab(tmp_path):
+    table, _ = write_multi_token_table(tmp_path)
+    # Same artists (so the sha256 agrees) but no token_counts: it cannot describe 16 rows.
+    (tmp_path / "multi4.json").write_text(json.dumps(vocab_document(MULTI_ARTISTS)), encoding="utf-8")
+    output = ArtistPrompt("multi4.safetensors", "@wlop", directories=(str(tmp_path),)).apply([torch.zeros(2, 4096)])
+    assert output[0].shape == (6, 4096)
+    assert torch.equal(output[0][:4], table[:4])
+
+
+def test_single_artist_table_without_token_counts_owns_every_row(tmp_path):
+    table = constant_rows([1.0, 2.0, 3.0, 4.0])
+    save_file({"weight": table}, str(tmp_path / "solo.safetensors"), metadata={})
+    (tmp_path / "solo.json").write_text(json.dumps(vocab_document(["wlop"])), encoding="utf-8")
+    output = ArtistPrompt("solo.safetensors", "@wlop", directories=(str(tmp_path),)).apply([torch.zeros(2, 4096)])
+    assert output[0].shape == (6, 4096)
+    assert torch.equal(output[0][:4], table)
+
+
+@pytest.mark.parametrize("token_counts", [[4, 4], [0, 4, 4, 4], "4"])
+def test_invalid_token_counts_are_rejected(tmp_path, token_counts):
+    document = vocab_document(MULTI_ARTISTS)
+    document["token_counts"] = token_counts
+    save_file({"weight": torch.randn(16, 4096)}, str(tmp_path / "broken.safetensors"), metadata={})
+    (tmp_path / "broken.json").write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(ValueError):
+        ArtistPrompt("broken.safetensors", "@wlop", directories=(str(tmp_path),)).apply([torch.zeros(2, 4096)])
+
+
+def test_multi_token_concat_heterogeneous_counts_and_blend_semantics():
+    table = constant_rows([1.0, 2.0, 3.0, 10.0, 20.0, 30.0, 40.0, 50.0])
+    wlop = ParsedArtist("@wlop:1.5", "wlop", 0, 1.5, offset=0, num_tokens=3)
+    yuumei = ParsedArtist("@yuumei", "yuumei", 1, 1.0, offset=3, num_tokens=5)
+
+    prefix, biases = build_artist_prefix(table, [wlop, yuumei], mode="concat")
+    assert prefix.shape == (8, 4096)
+    assert torch.equal(prefix, table)
+    assert biases == pytest.approx([1.0] * 3 + [0.0] * 5)
+
+    # Uniform token counts blend per slot: [1,2,3,4] with [10,20,30,40] at equal
+    # weights stays exactly halfway, which proves the slot alignment.
+    uniform = constant_rows([1.0, 2.0, 3.0, 4.0, 10.0, 20.0, 30.0, 40.0])
+    first = ParsedArtist("@a", "a", 0, 1.0, offset=0, num_tokens=4)
+    second = ParsedArtist("@b", "b", 1, 1.0, offset=4, num_tokens=4)
+    blended, blend_bias = build_artist_prefix(uniform, [first, second], mode="blend")
+    assert blended.shape == (4, 4096)
+    assert blended[:, 0].tolist() == pytest.approx([5.5, 11.0, 16.5, 22.0])
+    assert blend_bias == pytest.approx([0.0] * 4)
+
+    # Mixed token counts mean-pool (norm-preserving) each artist, then blend:
+    # [1, 2] -> mean 1.5 (norm ratio 1), [3, 4, 10] -> mean 17/3 (norm ratio 1).
+    mixed_table = constant_rows([1.0, 2.0, 3.0, 4.0, 10.0])
+    two = ParsedArtist("@two", "two", 0, 1.0, offset=0, num_tokens=2)
+    three = ParsedArtist("@three", "three", 1, 1.0, offset=2, num_tokens=3)
+    mixed, mixed_bias = build_artist_prefix(mixed_table, [two, three], mode="blend")
+    assert mixed.shape == (1, 4096)
+    assert mixed[0, 0] == pytest.approx((1.5 + 17.0 / 3.0) / 2.0)
+    assert mixed_bias == pytest.approx([0.0])
+
+
+def test_single_artist_blend_keeps_its_exact_token_rows():
+    table = constant_rows([1.0, 2.0, 3.0, 4.0])
+    artist = ParsedArtist("@wlop:0.5", "wlop", 0, 0.5, offset=0, num_tokens=4)
+    prefix, biases = build_artist_prefix(table, [artist], mode="blend")
+    assert torch.equal(prefix, table)
+    assert biases == pytest.approx([-1.0] * 4)
+
+
+def test_multi_token_cache_key_tracks_token_counts(tmp_path):
+    _, document = write_multi_token_table(tmp_path, embedded=False, metadata={})
+    sidecar = tmp_path / "multi4.json"
+    sidecar.write_text(json.dumps(document), encoding="utf-8")
+    request = ArtistPrompt("multi4.safetensors", "@wlop", directories=(str(tmp_path),))
+    original = request.cache_key()
+    patched = dict(document, token_counts=[1, 1, 1, 1])
+    sidecar.write_text(json.dumps(patched), encoding="utf-8")
+    # The file content changes but the artists (and therefore the sha256) do not.
+    stat = sidecar.stat()
+    os.utime(sidecar, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000))
+    changed = request.cache_key()
+    assert changed != original
+    assert changed[-1][-1] == (1, 1, 1, 1)
+
+
+def test_parse_artists_attaches_offsets_and_token_counts(tmp_path):
+    write_multi_token_table(tmp_path)
+    vocab = artist_store.resolve_vocab_for_autocomplete("multi4.safetensors", directories=[tmp_path])
+    parsed, unknown = parse_artists("@cashier:3, @wlop:1.2", vocab)
+    assert unknown == []
+    assert [(item.name, item.offset, item.num_tokens) for item in parsed] == [
+        ("cashier:3", 12, 4),
+        ("wlop", 0, 4),
+    ]
 
 
 # endregion
@@ -500,7 +721,7 @@ def test_cache_key_tracks_fallback_and_sha_matched_vocabularies(tmp_path):
     matched.write_text(json.dumps(document), encoding="utf-8")
     hashed = ArtistPrompt("hashed.safetensors", "@other", directories=(str(tmp_path),))
     key = hashed.cache_key()
-    assert key[-1] == (str(matched.resolve()), document["sha256"])
+    assert key[-1] == (str(matched.resolve()), document["sha256"], (1,))
     matched.unlink()
     assert hashed.cache_key()[-1] is None
 
@@ -586,6 +807,19 @@ def test_base_and_hires_conditioning_receive_request_but_negatives_do_not(local_
     )
     processing.StableDiffusionProcessingTxt2Img.calculate_hr_conds(hr)
     assert seen == [(True, None), (False, request)]
+
+
+def test_vocab_status_reports_multi_token_totals(ui_module, tmp_path, monkeypatch):
+    write_multi_token_table(tmp_path)
+    monkeypatch.setattr(artist_store, "get_embedding_dirs", lambda: [tmp_path])
+    status = ui_module.vocab_status("multi4.safetensors", AUTO_VOCAB)
+    assert "4 artists" in status
+    assert "16 prefix tokens" in status
+
+    # The single-token format keeps the original, shorter status line.
+    write_table(tmp_path / "single.safetensors")
+    status = ui_module.vocab_status("single.safetensors", AUTO_VOCAB)
+    assert "prefix tokens" not in status
 
 
 @pytest.mark.parametrize("is_img2img", [False, True])
