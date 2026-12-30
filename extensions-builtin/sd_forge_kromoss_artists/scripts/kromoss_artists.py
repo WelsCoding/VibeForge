@@ -52,7 +52,10 @@ def vocab_status(embedding_file: str | None, vocab_file: str | None) -> str:
     info = info_payload(embedding_file or "", vocab_file or AUTO_VOCAB)
     if info["found"]:
         source = "embedded vocabulary" if info["vocab_file"] == (embedding_file or "").rsplit("/", 1)[-1] else info["vocab_file"]
-        return f"<small>Vocabulary ready: <b>{info['total']:,}</b> artists ({html.escape(source)}). Type <code>@</code> for suggestions.</small>"
+        label = f"{info['total']:,} artists"
+        if info.get("multi_token"):
+            label += f", {info.get('tokens', 0):,} prefix tokens"
+        return f"<small>Vocabulary ready: <b>{label}</b> ({html.escape(source)}). Type <code>@</code> for suggestions.</small>"
     return f"<small>{html.escape(info['error'])} Generation also needs a vocabulary to resolve artist names.</small>"
 
 
@@ -110,7 +113,7 @@ class KromossArtists(scripts.Script):
                     choices=["concat", "blend"],
                     value="concat",
                     label="Multiple artists",
-                    info="concat keeps one prefix token per artist; blend makes one norm-preserving weighted token.",
+                    info="concat keeps every prefix token of each artist; blend makes one norm-preserving weighted token per slot.",
                 )
             with gr.Accordion("Advanced", open=False):
                 with gr.Row():
