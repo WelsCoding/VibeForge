@@ -1,4 +1,5 @@
 <h1 align="center">Stable Diffusion WebUI Forge - Neo</h1>
+30.12.2026 Support KROMOSS embedding tables with >1 token/artist <br>
 15.12.2026 KROMOSS artist embedding support by Lodestones (https://huggingface.co/lodestones/kromoss-artist-embeddings) + workspace folder added + quick-save feature in preview mode <br>
 29.11.2026 Inpaint sketch canvas rework <br>
 28.11.2026 Sync with upstream repo, MOSS prompt weight, keep ERNIE <br>
