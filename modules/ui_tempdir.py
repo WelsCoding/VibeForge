@@ -35,7 +35,10 @@ def save_pil_to_file(pil_image: Image.Image, cache_dir: os.PathLike = None, form
         dir = shared.opts.temp_dir
     else:
         dir = cache_dir
-        os.makedirs(dir, exist_ok=True)
+
+    # the directory may not exist yet (e.g. interrupted images saved into a
+    # freshly created temp_dir); NamedTemporaryFile would fail otherwise
+    os.makedirs(dir, exist_ok=True)
 
     use_metadata = False
     metadata = PngImagePlugin.PngInfo()
