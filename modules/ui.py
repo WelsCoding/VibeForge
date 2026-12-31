@@ -1,4 +1,5 @@
 import datetime
+import json
 import math
 import mimetypes
 import os
@@ -72,6 +73,28 @@ def cleanup():
 
     if last_exception == "OOM":
         sd_models.unload_model_weights()
+
+
+def select_first_generated_image(generation_info):
+    """Reset the gallery preview to the first generated image after a generation.
+
+    The generation info carries `gallery_generated` (one flag per gallery item,
+    False for grids, masks and detected maps) and `index_of_first_image`. The
+    gallery component keeps whatever image was selected before when a new batch
+    arrives, so without an explicit reset the preview (and its "x/y" counter)
+    starts on a seemingly random image of the new batch.
+    """
+    try:
+        info = json.loads(generation_info) if generation_info else {}
+    except (TypeError, ValueError):
+        info = {}
+
+    index = next((i for i, generated in enumerate(info.get("gallery_generated") or []) if generated), None)
+    if index is None:
+        index_of_first_image = info.get("index_of_first_image")
+        index = index_of_first_image if isinstance(index_of_first_image, int) and index_of_first_image >= 0 else 0
+
+    return gr.update(selected_index=index)
 
 
 # Using constants for these since the variation selector isn't visible.
@@ -392,6 +415,8 @@ def create_ui():
 
             for event in (toprow.prompt.submit(**txt2img_args), toprow.submit.click(**txt2img_args)):
                 event.then(**txt2img_gallery_info)
+                # the gallery keeps the previously selected image across batches; always preview the first generated image
+                event.then(fn=select_first_generated_image, inputs=[output_panel.generation_info], outputs=[output_panel.gallery])
                 event.then(fn=cleanup)
 
             def select_gallery_image(index):
@@ -770,6 +795,8 @@ def create_ui():
 
             for event in (toprow.prompt.submit(**img2img_args), toprow.submit.click(**img2img_args)):
                 event.then(**img2img_gallery_info)
+                # the gallery keeps the previously selected image across batches; always preview the first generated image
+                event.then(fn=select_first_generated_image, inputs=[output_panel.generation_info], outputs=[output_panel.gallery])
                 event.then(fn=cleanup)
 
             res_switch_btn.click(lambda w, h: (h, w), inputs=[width, height], outputs=[width, height], show_progress=False)
